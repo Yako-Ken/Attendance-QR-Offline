@@ -17,11 +17,13 @@ import type {
   AttendanceSession,
   EditResult,
   RecordPatch,
+  RosterStudent,
   ScanEvaluation,
   SessionStats,
 } from '../../types/attendance';
 import type { AttendanceQrPayload } from '../../types/qr';
-import { isAcademicYear } from '../../types/student';
+import type { Locale } from '../../i18n';
+import { isAcademicYear, type AcademicYear } from '../../types/student';
 import { nowIso } from '../util/time';
 import { randomUuid } from '../util/uuid';
 import {
@@ -40,6 +42,7 @@ export interface CreateSessionInput {
   readonly id?: string;
   readonly sectionName: string;
   readonly now?: string;
+  readonly rosterId?: string;
 }
 
 export function createSession(input: CreateSessionInput): AttendanceSession {
@@ -51,6 +54,7 @@ export function createSession(input: CreateSessionInput): AttendanceSession {
     updatedAt: stamp,
     duplicateAttempts: 0,
     records: [],
+    ...(input.rosterId !== undefined ? { rosterId: input.rosterId } : {}),
   };
 }
 
@@ -67,7 +71,56 @@ export function createRecord(
     scannedAt: meta.scannedAt ?? nowIso(),
     duplicateDeviceFlag: false,
     note: '',
+    source: 'scan',
   };
+}
+
+function stripLeadingZeros(value: string): string {
+  const stripped = value.replace(/^0+/, '');
+  return stripped === '' ? '0' : stripped;
+}
+
+/** Compare student IDs numerically (leading zeros ignored) after normalisation. */
+export function sameStudentId(a: string, b: string): boolean {
+  return stripLeadingZeros(normalizeStudentId(a)) === stripLeadingZeros(normalizeStudentId(b));
+}
+
+export function createManualRecord(
+  student: { fullName: string; studentId: string; academicYear: AcademicYear },
+  meta: { id?: string; scannedAt?: string } = {},
+): AttendanceRecord {
+  return {
+    id: meta.id ?? randomUuid(),
+    fullName: student.fullName,
+    studentId: student.studentId,
+    academicYear: student.academicYear,
+    deviceId: '',
+    scannedAt: meta.scannedAt ?? nowIso(),
+    duplicateDeviceFlag: false,
+    note: '',
+    source: 'manual',
+  };
+}
+
+export function evaluateManualAdd(
+  session: AttendanceSession,
+  student: { fullName: string; studentId: string; academicYear: AcademicYear },
+  meta: { id?: string; scannedAt?: string } = {},
+): ScanEvaluation {
+  const existing = session.records.find((record) => sameStudentId(record.studentId, student.studentId));
+  if (existing !== undefined) {
+    return { kind: 'duplicate', existing };
+  }
+  return { kind: 'accepted', record: createManualRecord(student, meta) };
+}
+
+export function deriveAbsent(
+  students: readonly RosterStudent[],
+  records: readonly AttendanceRecord[],
+): RosterStudent[] {
+  return students.filter(
+    (student) => !records.some((record) => sameStudentId(record.studentId, student.studentId)),
+  );
 }
 
 /* -------------------------------------------------------------------------- */
@@ -88,6 +141,7 @@ export function findByDeviceId(
   session: AttendanceSession,
   deviceId: string,
 ): AttendanceRecord[] {
+  if (deviceId === '') return [];
   const target = deviceId.toLowerCase();
   return session.records.filter((record) => record.deviceId.toLowerCase() === target);
 }
@@ -163,10 +217,15 @@ export function editRecord(
   session: AttendanceSession,
   recordId: string,
   patch: RecordPatch,
+  locale: Locale = 'en',
 ): EditResult {
   const current = session.records.find((record) => record.id === recordId);
   if (current === undefined) {
-    return { ok: false, field: 'record', message: 'That attendance record no longer exists.' };
+    return {
+      ok: false,
+      field: 'record',
+      message: locale === 'ar' ? 'هذا السجل لم يعد موجودًا.' : 'That attendance record no longer exists.',
+    };
   }
 
   const nextFullName =
@@ -176,15 +235,19 @@ export function editRecord(
   const nextYear =
     patch.academicYear === undefined ? current.academicYear : patch.academicYear.trim();
 
-  const nameError = validateFullName(nextFullName);
+  const nameError = validateFullName(nextFullName, locale);
   if (nameError !== null) return { ok: false, field: 'fullName', message: nameError };
 
-  const idError = validateStudentId(nextStudentId);
+  const idError = validateStudentId(nextStudentId, locale);
   if (idError !== null) return { ok: false, field: 'studentId', message: idError };
 
-  const yearError = validateAcademicYear(nextYear);
+  const yearError = validateAcademicYear(nextYear, locale);
   if (yearError !== null || !isAcademicYear(nextYear)) {
-    return { ok: false, field: 'academicYear', message: yearError ?? 'Invalid academic year.' };
+    return {
+      ok: false,
+      field: 'academicYear',
+      message: yearError ?? (locale === 'ar' ? 'فرقة دراسية غير صالحة.' : 'Invalid academic year.'),
+    };
   }
 
   const clash = session.records.find(
@@ -194,7 +257,10 @@ export function editRecord(
     return {
       ok: false,
       field: 'studentId',
-      message: `${nextStudentId} is already recorded for ${clash.fullName}.`,
+      message:
+        locale === 'ar'
+          ? `${nextStudentId} مسجّل بالفعل لـ ${clash.fullName}.`
+          : `${nextStudentId} is already recorded for ${clash.fullName}.`,
     };
   }
 
@@ -213,7 +279,9 @@ export function editRecord(
 /**
  * Validate a patch and, if it is valid, return the new session.
  *
- * The UI applies the new session and keeps the previous one on failure, so an
+ * On failure the untouched session is returned alongside the failure result,
+ * so callers can surface the real field and message instead of guessing why
+ * the edit was refused. The UI applies the new session only on success, so an
  * invalid edit can never partially write.
  */
 export function editRecordInSession(
@@ -221,9 +289,10 @@ export function editRecordInSession(
   recordId: string,
   patch: RecordPatch,
   now: string = nowIso(),
-): { session: AttendanceSession; result: EditResult } | null {
-  const result = editRecord(session, recordId, patch);
-  if (!result.ok) return null;
+  locale: Locale = 'en',
+): { session: AttendanceSession; result: EditResult } {
+  const result = editRecord(session, recordId, patch, locale);
+  if (!result.ok) return { session, result };
 
   const records = session.records.map((record) =>
     record.id === recordId ? result.record : record,
@@ -288,6 +357,7 @@ export function setRecordNote(
 export function sharedDeviceIds(session: AttendanceSession): Set<string> {
   const byDevice = new Map<string, Set<string>>();
   for (const record of session.records) {
+    if (record.source === 'manual' || record.deviceId === '') continue;
     const key = record.deviceId.toLowerCase();
     const students = byDevice.get(key) ?? new Set<string>();
     students.add(record.studentId);

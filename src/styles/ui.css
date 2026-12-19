@@ -63,8 +63,8 @@
 }
 
 .aq-btn--ghost {
-  --btn-bg: transparent;
-  --btn-bd: transparent;
+  --btn-bg: var(--surface);
+  --btn-bd: var(--line-strong);
   box-shadow: none;
   color: var(--ink-2);
 }
@@ -103,7 +103,7 @@
 }
 
 .aq-btn--sm {
-  min-height: 2.125rem;
+  min-height: 2.75rem;
   padding: var(--s-1) var(--s-3);
   font-size: var(--text-xs);
 }
@@ -175,11 +175,11 @@
 }
 
 .aq-card__title {
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
   font-weight: 680;
   letter-spacing: var(--tracking-label);
   text-transform: uppercase;
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 
 .aq-card__body {
@@ -197,47 +197,20 @@
   border-radius: 0 0 var(--r-md) var(--r-md);
 }
 
-/* Crop marks: print/registration detail on the QR pass. */
-.aq-crop {
-  position: relative;
-}
-
-.aq-crop::before,
-.aq-crop::after {
-  content: '';
-  position: absolute;
-  width: 10px;
-  height: 10px;
-  border: 1px solid var(--accent-line);
-  pointer-events: none;
-}
-
-.aq-crop::before {
-  top: -1px;
-  inset-inline-start: -1px;
-  border-inline-end: 0;
-  border-bottom: 0;
-  border-start-start-radius: var(--r-md);
-}
-
-.aq-crop::after {
-  bottom: -1px;
-  inset-inline-end: -1px;
-  border-inline-start: 0;
-  border-top: 0;
-  border-end-end-radius: var(--r-md);
-}
-
 /* ---- Utility label ------------------------------------------------------ */
 
 .aq-label {
   display: block;
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
   font-weight: 680;
   letter-spacing: var(--tracking-label);
   text-transform: uppercase;
-  color: var(--ink-3);
+  color: var(--ink-2);
   margin-bottom: var(--s-2);
+}
+
+.aq-label > span[aria-hidden='true'] {
+  margin-inline-end: var(--s-1);
 }
 
 /* ---- Fields ------------------------------------------------------------- */
@@ -250,7 +223,7 @@
 }
 
 .aq-field__hint {
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   color: var(--ink-3);
   line-height: var(--leading-snug);
 }
@@ -272,6 +245,7 @@
 .aq-input {
   width: 100%;
   min-height: var(--tap);
+  text-align: start;
   padding: var(--s-3);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-sm);
@@ -287,6 +261,12 @@
 
 .aq-input::placeholder {
   color: var(--ink-3);
+  opacity: 0.45;
+}
+
+/* LTR code/ID fields keep digit order but anchor at the inline-start edge. */
+[dir='rtl'] .aq-input[dir='ltr'] {
+  text-align: right;
 }
 
 .aq-input:hover:not(:disabled) {
@@ -320,7 +300,6 @@
 
 /* Academic year is a single digit, so it is given a deliberately narrow box. */
 .aq-input--year {
-  max-width: 6.5rem;
   text-align: center;
   font-size: var(--text-xl);
   letter-spacing: 0.02em;
@@ -489,6 +468,7 @@
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   direction: ltr;
+  text-align: start;
 }
 
 .aq-metric__k {
@@ -498,6 +478,29 @@
   text-transform: uppercase;
   color: var(--ink-3);
   line-height: 1.35;
+  text-align: start;
+}
+
+/* Values keep LTR digit order but sit under their labels at the start edge. */
+[dir='rtl'] .aq-metric__v {
+  text-align: right;
+}
+
+/* Compact strip used on the live scanning screen, above the camera. */
+.aq-metrics--compact {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.aq-metrics--compact .aq-metric {
+  padding: var(--s-2);
+}
+
+.aq-metrics--compact .aq-metric__v {
+  font-size: var(--text-lg);
+}
+
+.aq-metrics--compact .aq-metric__k {
+  font-size: var(--text-xs);
 }
 
 .aq-metric--alert {
@@ -557,7 +560,7 @@
   gap: var(--s-3);
   padding: var(--s-3) var(--s-4);
   border: 1px solid var(--line);
-  border-inline-start: 3px solid var(--ink-3);
+  border-inline-start-width: 1px;
   border-radius: var(--r-sm);
   background: var(--surface-2);
   font-size: var(--text-sm);
@@ -756,7 +759,9 @@
   position: fixed;
   z-index: var(--z-toast);
   inset-inline: var(--s-3);
-  bottom: calc(var(--s-4) + var(--safe-b));
+  /* Below the sticky header, never over bottom action bars (camera controls,
+     export buttons) where scan feedback is read. */
+  top: calc(var(--header-h) + var(--safe-t) + var(--s-2));
   display: flex;
   flex-direction: column;
   gap: var(--s-2);

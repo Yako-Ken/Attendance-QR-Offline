@@ -39,9 +39,14 @@ MODULES = 0
 CELL = 8
 QR_PX = 0
 
-# The clip is written immediately before the browser starts and plays back in
-# real time, so each code reaches the lens at roughly the moment it was stamped.
-LEAD_MS = 0
+# Stamps are anchored this far ahead of playback start. The clip is generated
+# before the preview server, browser launch, page load, and form filling, and
+# that startup delay varies by tens of seconds on a loaded machine — with a
+# zero lead, codes routinely arrive already expired (the app's freshness
+# window is only a few seconds). A minute of lead keeps every frame inside
+# the window the app accepts: it tolerates future stamps up to the 5-minute
+# clock-skew threshold. Test-only device, so the skew is harmless here.
+LEAD_MS = 60_000
 
 
 def build_payload(

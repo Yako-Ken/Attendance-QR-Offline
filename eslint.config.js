@@ -12,9 +12,12 @@ export default tseslint.config(
       'node_modules/**',
       'dev-dist/**',
       'qa/artifacts/**',
+      // Course deliverable samples live under docs/; they are documents, not app code.
+      'docs/**',
       // Tooling files are not part of the application TypeScript project.
       'eslint.config.js',
       'qa/**/*.mjs',
+      'scripts/**/*.mjs',
     ],
   },
   js.configs.recommended,

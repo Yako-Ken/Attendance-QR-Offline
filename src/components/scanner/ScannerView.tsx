@@ -8,15 +8,16 @@
 import type { ScannerController, ScannerStatus } from '../../state/useScanner'
 import { Icon } from '../ui/Icon'
 import { Notice } from '../ui/primitives'
+import type { Strings } from '../../i18n'
 
 export interface ScannerViewProps {
   readonly controller: ScannerController;
-  readonly hint: string;
+  readonly t: Strings;
   readonly hitToken: number;
   readonly tall?: boolean;
 }
 
-export function ScannerView({ controller, hint, hitToken, tall = false }: ScannerViewProps) {
+export function ScannerView({ controller, t, hitToken, tall = false }: ScannerViewProps) {
   const { status, videoRef, start, stop, toggleFacing, torchSupported, torchOn, toggleTorch } =
     controller;
 
@@ -35,7 +36,7 @@ export function ScannerView({ controller, hint, hitToken, tall = false }: Scanne
           className="aq-scanner__video"
           playsInline
           muted
-          aria-label="Live camera preview of the student QR code"
+          aria-label={t.cameraPreview}
         />
 
         {/*
@@ -53,15 +54,15 @@ export function ScannerView({ controller, hint, hitToken, tall = false }: Scanne
         {running ? (
           <p className="aq-scanner__badge">
             <span className="aq-scanner__dot" aria-hidden="true" />
-            Scanning
+            {t.scanning}
           </p>
         ) : null}
 
         {!running ? (
           <div className="aq-scanner__placeholder">
             <Icon name={running ? 'camera' : 'scan'} size={30} />
-            <h3>{starting ? 'Starting the camera…' : 'Scanner is off'}</h3>
-            <p>{hint}</p>
+            <h3>{starting ? t.scannerStarting : t.scannerOff}</h3>
+            <p>{t.scannerHint}</p>
             {error === null ? (
               <button
                 type="button"
@@ -70,56 +71,55 @@ export function ScannerView({ controller, hint, hitToken, tall = false }: Scanne
                 disabled={starting}
               >
                 <Icon name="camera" size={18} />
-                Start scanner
+                {t.startScanner}
               </button>
             ) : null}
           </div>
         ) : null}
 
-        {running ? (
-          <div className="aq-scanner__controls">
-            <button
-              type="button"
-              className="aq-iconbtn"
-              onClick={toggleTorch}
-              aria-pressed={torchOn}
-              aria-label={torchOn ? 'Turn the torch off' : 'Turn the torch on'}
-              title={torchSupported ? 'Torch' : 'Torch not available on this camera'}
-              disabled={!torchSupported}
-            >
-              <Icon name="sun" size={18} />
-            </button>
-            <button
-              type="button"
-              className="aq-iconbtn"
-              onClick={toggleFacing}
-              aria-label="Switch between the rear and front camera"
-            >
-              <Icon name="refresh" size={18} />
-            </button>
-            <button
-              type="button"
-              className="aq-iconbtn"
-              onClick={stop}
-              aria-label="Stop the scanner"
-            >
-              <Icon name="stop" size={18} />
-            </button>
-          </div>
-        ) : null}
       </div>
 
+      {running ? (
+        <div className="aq-scanner__controls aq-scanner__controls--dock">
+          <button
+            type="button"
+            className="aq-iconbtn"
+            onClick={toggleTorch}
+            aria-pressed={torchOn}
+            aria-label={torchOn ? t.torchOn : t.torchOff}
+            title={torchSupported ? t.torchTitle : t.torchUnavailable}
+            disabled={!torchSupported}
+          >
+            <Icon name="sun" size={18} />
+          </button>
+          <button
+            type="button"
+            className="aq-iconbtn"
+            onClick={toggleFacing}
+            aria-label={t.switchCamera}
+          >
+            <Icon name="refresh" size={18} />
+          </button>
+          <button
+            type="button"
+            className="aq-iconbtn"
+            onClick={stop}
+            aria-label={t.stopAria}
+          >
+            <Icon name="stop" size={18} />
+          </button>
+        </div>
+      ) : null}
+
       {error !== null ? (
-        <Notice tone="danger" icon="cameraOff" title="The camera could not be started">
+        <Notice tone="danger" icon="cameraOff" title={t.cameraFail}>
           <p>{error}</p>
-          <p className="aq-text-xs aq-text-muted">
-            Everything else — editing, reviewing, and exporting — keeps working without the camera.
-          </p>
+          <p className="aq-text-xs aq-text-muted">{t.cameraFailBody}</p>
         </Notice>
       ) : null}
 
       <p className="aq-sr" aria-live="polite">
-        {running ? 'Scanner running. Point it at a student QR code.' : 'Scanner stopped.'}
+        {running ? t.scannerLive : t.scannerStopped}
       </p>
     </div>
   )

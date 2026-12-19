@@ -12,18 +12,22 @@ import {
   useStudentProfile,
 } from '../../state/useStudentProfile'
 import { StudentQrCard } from '../qr/StudentQrCard'
-import { Field, Notice } from '../ui/primitives'
+import { Dialog, Field, Notice } from '../ui/primitives'
 import { Icon } from '../ui/Icon'
 import type { StudentDraft, StudentFieldErrors } from '../../lib/validation/student'
+import type { Locale, Strings } from '../../i18n'
 
 export interface StudentModeProps {
   readonly deviceId: string;
+  readonly t: Strings;
+  readonly locale: Locale;
 }
 
-export function StudentMode({ deviceId }: StudentModeProps) {
-  const { profile, status, save } = useStudentProfile();
+export function StudentMode({ deviceId, t, locale }: StudentModeProps) {
+  const { profile, status, save, clear } = useStudentProfile(locale);
   const [editing, setEditing] = useState(false);
   const [errors, setErrors] = useState<StudentFieldErrors | null>(null);
+  const [confirmingClear, setConfirmingClear] = useState(false);
 
   if (status === 'loading') {
     return <div className="aq-stack" aria-busy="true" />;
@@ -35,6 +39,7 @@ export function StudentMode({ deviceId }: StudentModeProps) {
         // Remounting on the profile id resets the form from the saved values
         // without an effect that writes state after render.
         key={profile === null ? 'new' : profile.id}
+        t={t}
         initial={draftFromProfile(profile)}
         errors={errors}
         onSubmit={(nextDraft) => {
@@ -53,45 +58,67 @@ export function StudentMode({ deviceId }: StudentModeProps) {
         <StudentQrCard
           profile={profile}
           deviceId={deviceId}
+          t={t}
           onEdit={() => {
             setErrors(null);
             setEditing(true);
           }}
         />
+        <button
+          type="button"
+          className="aq-btn aq-btn--ghost"
+          onClick={() => setConfirmingClear(true)}
+        >
+          <Icon name="trash" size={16} />
+          {t.clearProfile}
+        </button>
       </div>
-      <aside className="aq-card">
-        <div className="aq-card__head">
-          <span className="aq-card__title">On this device</span>
-        </div>
-        <div className="aq-card__body aq-stack">
-          <div className="aq-kv">
-            <span className="aq-kv__k">Device ID</span>
-            <span className="aq-mono aq-text-xs" style={{ overflowWrap: 'anywhere' }}>
-              {deviceId === '' ? 'Generating…' : deviceId}
-            </span>
-          </div>
-          <p className="aq-text-xs aq-text-muted">
-            Embedded in your QR code so a teaching assistant can spot two records that came from the
-            same browser installation. It is not a hardware address, and it does not identify a
-            physical handset with certainty.
-          </p>
-          <p className="aq-text-xs aq-text-muted">
-            Nothing here is uploaded. The app keeps working with no internet connection.
-          </p>
-        </div>
-      </aside>
+
+      <Dialog
+        open={confirmingClear}
+        title={t.clearProfile}
+        onClose={() => setConfirmingClear(false)}
+        closeLabel={t.close}
+        footer={
+          <>
+            <button
+              type="button"
+              className="aq-btn aq-btn--danger"
+              onClick={() => {
+                clear();
+                setConfirmingClear(false);
+                setEditing(false);
+                setErrors(null);
+              }}
+            >
+              <Icon name="trash" size={16} />
+              {t.clearProfile}
+            </button>
+            <button
+              type="button"
+              className="aq-btn aq-btn--ghost"
+              onClick={() => setConfirmingClear(false)}
+            >
+              {t.cancel}
+            </button>
+          </>
+        }
+      >
+        <p className="aq-text-sm aq-text-muted">{t.clearProfileConfirm}</p>
+      </Dialog>
     </div>
   );
 }
 
 interface StudentFormProps {
+  readonly t: Strings;
   readonly initial: StudentDraft;
   readonly errors: StudentFieldErrors | null;
   readonly onSubmit: (draft: StudentDraft) => void;
   readonly onCancel?: () => void;
 }
 
-function StudentForm({ initial, errors, onSubmit, onCancel }: StudentFormProps) {
+function StudentForm({ t, initial, errors, onSubmit, onCancel }: StudentFormProps) {
   const [draft, setDraft] = useState<StudentDraft>(initial);
 
   const submit = (event: FormEvent): void => {
@@ -106,16 +133,13 @@ function StudentForm({ initial, errors, onSubmit, onCancel }: StudentFormProps) 
   return (
     <form className="aq-stack aq-stack--lg aq-form" onSubmit={submit} noValidate>
       <header className="aq-pagehead">
-        <h1 className="aq-pagehead__title">Student pass · بطاقة الطالب</h1>
-        <p className="aq-pagehead__lead">
-          Enter your details once. They stay on this device and are shown as a QR code that a
-          teaching assistant scans to record your attendance.
-        </p>
+        <h1 className="aq-pagehead__title">{t.studentTitle}</h1>
+        <p className="aq-pagehead__lead">{t.studentLead}</p>
       </header>
 
       <div className="aq-card">
         <div className="aq-card__body aq-stack">
-          <Field label="Full name · الاسم بالكامل" error={errors?.fullName} required>
+          <Field label={t.fullName} error={errors?.fullName} required>
             {({ id, describedBy, invalid }) => (
               <input
                 id={id}
@@ -128,15 +152,15 @@ function StudentForm({ initial, errors, onSubmit, onCancel }: StudentFormProps) 
                 autoComplete="name"
                 enterKeyHint="next"
                 dir="auto"
-                placeholder="Ahmed Mohamed Ali · أحمد محمد علي"
+                placeholder={t.fullNamePh}
               />
             )}
           </Field>
 
           <Field
-            label="Student ID · الرقم الجامعي"
+            label={t.studentId}
             error={errors?.studentId}
-            hint="Digits only. Leading zeros are kept exactly as you type them."
+            hint={t.studentIdHint}
             required
           >
             {({ id, describedBy, invalid }) => (
@@ -159,9 +183,9 @@ function StudentForm({ initial, errors, onSubmit, onCancel }: StudentFormProps) 
           </Field>
 
           <Field
-            label="Academic year · الفرقة"
+            label={t.year}
             error={errors?.academicYear}
-            hint="A single digit from 1 to 7."
+            hint={t.yearHint}
             required
           >
             {({ id, describedBy, invalid }) => (
@@ -188,19 +212,18 @@ function StudentForm({ initial, errors, onSubmit, onCancel }: StudentFormProps) 
         <div className="aq-card__foot aq-stack aq-stack--sm">
           <button type="submit" className="aq-btn aq-btn--primary aq-btn--lg aq-btn--block">
             <Icon name="check" size={18} />
-            Save and show my QR
+            {t.saveQr}
           </button>
           {onCancel !== undefined ? (
             <button type="button" className="aq-btn aq-btn--ghost aq-btn--block" onClick={onCancel}>
-              Cancel
+              {t.cancel}
             </button>
           ) : null}
         </div>
       </div>
 
       <Notice tone="default" icon="lock">
-        Your name, student ID, and QR code are stored only on this device. Nothing is uploaded, and
-        the app keeps working with no internet connection.
+        {t.lockNote}
       </Notice>
     </form>
   );

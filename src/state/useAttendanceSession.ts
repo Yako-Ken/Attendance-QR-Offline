@@ -21,14 +21,19 @@ import {
   computeSessionStats,
   createSession,
   editRecordInSession,
+  evaluateManualAdd,
   evaluateScan,
   setRecordNote,
   sharedDeviceIds,
 } from '../lib/attendance/engine'
-import { normalizeSectionName } from '../lib/validation/student'
+import type { AcademicYear } from '../types/student'
+import { normalizeName, normalizeSectionName, normalizeStudentId } from '../lib/validation/student'
+import { getStrings, type Locale } from '../i18n'
 import { nowIso } from '../lib/util/time'
 import {
   loadActiveSession,
+  loadPendingConflict,
+  savePendingConflict,
   saveSession,
   setActiveSessionId,
   deleteSession,
@@ -45,21 +50,30 @@ export type ScanFeedback =
   | { readonly kind: 'device-conflict' }
   | { readonly kind: 'invalid'; readonly message: string };
 
+export type ManualAddResult =
+  | { readonly kind: 'added'; readonly record: AttendanceRecord }
+  | { readonly kind: 'duplicate' }
+  | { readonly kind: 'device-conflict' };
+
 export interface SessionController {
   readonly session: AttendanceSession | null;
   readonly status: 'loading' | 'ready';
   readonly stats: SessionStats;
   readonly pendingConflict: PendingConflict | null;
   readonly sharedDevices: ReadonlySet<string>;
-  readonly start: (sectionName: string) => void;
+  readonly start: (sectionName: string, rosterId?: string) => void;
   readonly handleScan: (payload: AttendanceQrPayload) => ScanFeedback;
+  readonly addManualStudent: (draft: {
+    fullName: string;
+    studentId: string;
+    academicYear: AcademicYear;
+  }) => ManualAddResult;
   readonly acceptPendingConflict: () => void;
   readonly dismissPendingConflict: () => void;
   readonly updateRecord: (recordId: string, patch: { fullName?: string; studentId?: string; academicYear?: string }) => EditResult;
   readonly removeRecord: (recordId: string) => void;
   readonly setNote: (recordId: string, note: string) => void;
   readonly discardSession: () => void;
-  readonly clearFeedback: () => void;
 }
 
 const EMPTY_STATS: SessionStats = {
@@ -71,23 +85,42 @@ const EMPTY_STATS: SessionStats = {
   lastScanAt: null,
 };
 
-export function useAttendanceSession(onFeedback?: (feedback: ScanFeedback) => void): SessionController {
+export function useAttendanceSession(locale: Locale = 'en'): SessionController {
   const [session, setSession] = useState<AttendanceSession | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready'>('loading');
   const [pendingConflict, setPendingConflict] = useState<PendingConflict | null>(null);
 
   const sessionRef = useRef<AttendanceSession | null>(null);
   sessionRef.current = session;
-  const feedbackRef = useRef(onFeedback);
-  feedbackRef.current = onFeedback;
+  /** Set once the user mutates state, so a late load cannot overwrite it. */
+  const interactedRef = useRef(false);
 
   useEffect(() => {
     let active = true;
-    void loadActiveSession().then((stored) => {
-      if (!active) return;
-      setSession(stored ?? null);
-      setStatus('ready');
-    });
+    void loadActiveSession()
+      .then(async (stored) => {
+        if (!active) return;
+        if (!interactedRef.current) {
+          setSession(stored ?? null);
+          if (stored !== undefined) {
+            // Restore an undecided same-device conflict from before the reload,
+            // only when it belongs to the session that just loaded.
+            const pending = await loadPendingConflict().catch(() => undefined);
+            if (
+              active &&
+              !interactedRef.current &&
+              pending?.sessionId === stored.id
+            ) {
+              setPendingConflict({ record: pending.record, conflicts: pending.conflicts });
+            }
+          }
+        }
+        setStatus('ready');
+      })
+      .catch(() => {
+        // A failed load must not strand the UI on 'loading' forever.
+        if (active) setStatus('ready');
+      });
     return () => {
       active = false;
     };
@@ -96,17 +129,57 @@ export function useAttendanceSession(onFeedback?: (feedback: ScanFeedback) => vo
   // Persist on every mutation. Writes are small (one session object) and this
   // removes any window in which a reload loses an accepted scan.
   const commit = useCallback((next: AttendanceSession) => {
+    interactedRef.current = true;
     sessionRef.current = next;
     setSession(next);
-    void saveSession(next);
+    void saveSession(next).catch(() => undefined);
   }, []);
 
   const start = useCallback(
-    (sectionName: string) => {
-      const next = createSession({ sectionName: normalizeSectionName(sectionName) });
+    (sectionName: string, rosterId?: string) => {
+      const next = createSession({
+        sectionName: normalizeSectionName(sectionName),
+        ...(rosterId !== undefined ? { rosterId } : {}),
+      });
       commit(next);
+      setStatus('ready');
       setPendingConflict(null);
-      void setActiveSessionId(next.id);
+      void savePendingConflict(null).catch(() => undefined);
+      void setActiveSessionId(next.id).catch(() => undefined);
+    },
+    [commit],
+  );
+
+  const addManualStudent = useCallback<SessionController['addManualStudent']>(
+    (draft) => {
+      const current = sessionRef.current;
+      if (current === null) return { kind: 'duplicate' };
+
+      const evaluation = evaluateManualAdd(current, {
+        fullName: normalizeName(draft.fullName),
+        studentId: normalizeStudentId(draft.studentId),
+        academicYear: draft.academicYear,
+      });
+
+      switch (evaluation.kind) {
+        case 'duplicate':
+          return { kind: 'duplicate' };
+        case 'device-conflict': {
+          // The engine never produces this for manual adds today; keep the
+          // pending flow intact if that ever changes.
+          setPendingConflict({ record: evaluation.record, conflicts: evaluation.conflicts });
+          void savePendingConflict({
+            sessionId: current.id,
+            record: evaluation.record,
+            conflicts: evaluation.conflicts,
+          }).catch(() => undefined);
+          return { kind: 'device-conflict' };
+        }
+        case 'accepted': {
+          commit(appendRecord(current, evaluation.record));
+          return { kind: 'added', record: evaluation.record };
+        }
+      }
     },
     [commit],
   );
@@ -115,7 +188,7 @@ export function useAttendanceSession(onFeedback?: (feedback: ScanFeedback) => vo
     (payload: AttendanceQrPayload): ScanFeedback => {
       const current = sessionRef.current;
       if (current === null) {
-        return { kind: 'invalid', message: 'Start an attendance session first.' };
+        return { kind: 'invalid', message: getStrings(locale).startSessionFirst };
       }
 
       const evaluation = evaluateScan(current, payload);
@@ -123,25 +196,24 @@ export function useAttendanceSession(onFeedback?: (feedback: ScanFeedback) => vo
       switch (evaluation.kind) {
         case 'duplicate': {
           commit({ ...current, duplicateAttempts: current.duplicateAttempts + 1, updatedAt: nowIso() });
-          const feedback: ScanFeedback = { kind: 'duplicate', record: evaluation.existing };
-          feedbackRef.current?.(feedback);
-          return feedback;
+          return { kind: 'duplicate', record: evaluation.existing };
         }
         case 'device-conflict': {
           setPendingConflict({ record: evaluation.record, conflicts: evaluation.conflicts });
-          const feedback: ScanFeedback = { kind: 'device-conflict' };
-          feedbackRef.current?.(feedback);
-          return feedback;
+          void savePendingConflict({
+            sessionId: current.id,
+            record: evaluation.record,
+            conflicts: evaluation.conflicts,
+          }).catch(() => undefined);
+          return { kind: 'device-conflict' };
         }
         case 'accepted': {
           commit(appendRecord(current, evaluation.record));
-          const feedback: ScanFeedback = { kind: 'added', record: evaluation.record };
-          feedbackRef.current?.(feedback);
-          return feedback;
+          return { kind: 'added', record: evaluation.record };
         }
       }
     },
-    [commit],
+    [commit, locale],
   );
 
   const acceptPendingConflict = useCallback(() => {
@@ -149,9 +221,13 @@ export function useAttendanceSession(onFeedback?: (feedback: ScanFeedback) => vo
     if (current === null || pendingConflict === null) return;
     commit(appendConflictingRecord(current, pendingConflict.record));
     setPendingConflict(null);
+    void savePendingConflict(null).catch(() => undefined);
   }, [commit, pendingConflict]);
 
-  const dismissPendingConflict = useCallback(() => setPendingConflict(null), []);
+  const dismissPendingConflict = useCallback(() => {
+    setPendingConflict(null);
+    void savePendingConflict(null).catch(() => undefined);
+  }, []);
 
   const updateRecord = useCallback(
     (
@@ -160,16 +236,13 @@ export function useAttendanceSession(onFeedback?: (feedback: ScanFeedback) => vo
     ): EditResult => {
       const current = sessionRef.current;
       if (current === null) {
-        return { ok: false, field: 'record', message: 'No session is open.' };
+        return { ok: false, field: 'record', message: getStrings(locale).noSessionOpen };
       }
-      const outcome = editRecordInSession(current, recordId, patch);
-      if (outcome === null) {
-        return { ok: false, field: 'studentId', message: 'That change conflicts with an existing record.' };
-      }
-      commit(outcome.session);
+      const outcome = editRecordInSession(current, recordId, patch, undefined, locale);
+      if (outcome.result.ok) commit(outcome.session);
       return outcome.result;
     },
-    [commit],
+    [commit, locale],
   );
 
   const removeRecord = useCallback(
@@ -192,12 +265,14 @@ export function useAttendanceSession(onFeedback?: (feedback: ScanFeedback) => vo
   );
 
   const discardSession = useCallback(() => {
+    interactedRef.current = true;
     const current = sessionRef.current;
-    if (current !== null) void deleteSession(current.id);
+    if (current !== null) void deleteSession(current.id).catch(() => undefined);
     sessionRef.current = null;
     setSession(null);
     setPendingConflict(null);
-    void setActiveSessionId(null);
+    void savePendingConflict(null).catch(() => undefined);
+    void setActiveSessionId(null).catch(() => undefined);
   }, []);
 
   const stats = useMemo(() => (session === null ? EMPTY_STATS : computeSessionStats(session)), [session]);
@@ -205,8 +280,6 @@ export function useAttendanceSession(onFeedback?: (feedback: ScanFeedback) => vo
     () => (session === null ? new Set<string>() : sharedDeviceIds(session)),
     [session],
   );
-
-  const clearFeedback = useCallback(() => setPendingConflict(null), []);
 
   return {
     session,
@@ -216,12 +289,12 @@ export function useAttendanceSession(onFeedback?: (feedback: ScanFeedback) => vo
     sharedDevices,
     start,
     handleScan,
+    addManualStudent,
     acceptPendingConflict,
     dismissPendingConflict,
     updateRecord,
     removeRecord,
     setNote,
     discardSession,
-    clearFeedback,
   };
 }

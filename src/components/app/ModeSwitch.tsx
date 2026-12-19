@@ -1,6 +1,7 @@
 /** Compact mode switch for the mobile and tablet top bar. */
 
 import { Icon } from '../ui/Icon'
+import type { Strings } from '../../i18n'
 
 export type AppMode = 'student' | 'attendance';
 
@@ -8,14 +9,15 @@ export interface ModeSwitchProps {
   readonly mode: AppMode;
   readonly onChange: (mode: AppMode) => void;
   readonly block?: boolean;
+  readonly t: Strings;
 }
 
-export function ModeSwitch({ mode, onChange, block = false }: ModeSwitchProps) {
+export function ModeSwitch({ mode, onChange, block = false, t }: ModeSwitchProps) {
   return (
     <div
       className={`aq-modeswitch${block ? ' aq-modeswitch--block' : ''}`}
       role="tablist"
-      aria-label="Mode"
+      aria-label={t.modeLabel}
     >
       <button
         type="button"
@@ -26,7 +28,7 @@ export function ModeSwitch({ mode, onChange, block = false }: ModeSwitchProps) {
         onClick={() => onChange('student')}
       >
         <Icon name="student" size={17} />
-        Student
+        {t.navStudent}
       </button>
       <button
         type="button"
@@ -37,7 +39,7 @@ export function ModeSwitch({ mode, onChange, block = false }: ModeSwitchProps) {
         onClick={() => onChange('attendance')}
       >
         <Icon name="scan" size={17} />
-        Attendance
+        {t.navAttendance}
       </button>
     </div>
   );

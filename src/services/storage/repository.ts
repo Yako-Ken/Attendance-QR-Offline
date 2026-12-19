@@ -7,12 +7,14 @@
  * discarded rather than crashing the application.
  */
 
-import type { AttendanceRecord, AttendanceSession } from '../../types/attendance';
+import type { AttendanceRecord, AttendanceSession, Roster, RosterStudent } from '../../types/attendance';
 import type { AppSettings, ThemePreference } from '../../types/app';
 import { DEFAULT_SETTINGS } from '../../types/app';
+import { isLocale } from '../../i18n';
 import type { AcademicYear, StudentProfile } from '../../types/student';
 import { isAcademicYear } from '../../types/student';
-import { isUuid } from '../../lib/util/uuid';
+import { isUuid, randomUuid } from '../../lib/util/uuid';
+import { normalizeStudentId } from '../../lib/validation/student';
 import { getBackend, STORE_KV, STORE_SESSIONS } from './idb';
 
 const KEY_DEVICE_ID = 'deviceId';
@@ -20,6 +22,8 @@ const KEY_PROFILE = 'studentProfile';
 const KEY_SETTINGS = 'settings';
 const KEY_ACTIVE_SESSION = 'activeSessionId';
 const KEY_SESSIONS_INDEX = 'sessionsIndex';
+const KEY_ROSTER = 'roster';
+const KEY_PENDING_CONFLICT = 'pendingConflict';
 
 export interface SessionSummary {
   readonly id: string;
@@ -45,7 +49,6 @@ export async function loadOrCreateDeviceId(): Promise<string> {
   const existing = await backend.get<unknown>(STORE_KV, KEY_DEVICE_ID);
   if (isUuid(existing)) return existing;
 
-  const { randomUuid } = await import('../../lib/util/uuid');
   const created = randomUuid();
   await backend.set(STORE_KV, KEY_DEVICE_ID, created);
   return created;
@@ -104,6 +107,7 @@ function isSettings(value: unknown): value is Partial<AppSettings> {
   const record = value as Record<string, unknown>;
   return (
     (record['theme'] === undefined || typeof record['theme'] === 'string') &&
+    (record['locale'] === undefined || typeof record['locale'] === 'string') &&
     (record['haptics'] === undefined || typeof record['haptics'] === 'boolean') &&
     (record['keepAwake'] === undefined || typeof record['keepAwake'] === 'boolean') &&
     (record['notePromptOnScan'] === undefined || typeof record['notePromptOnScan'] === 'boolean')
@@ -117,6 +121,7 @@ function isTheme(value: unknown): value is ThemePreference {
 function mergeSettings(stored: Partial<AppSettings>): AppSettings {
   return {
     theme: isTheme(stored.theme) ? stored.theme : 'system',
+    locale: isLocale(stored.locale) ? stored.locale : DEFAULT_SETTINGS.locale,
     haptics: typeof stored.haptics === 'boolean' ? stored.haptics : DEFAULT_SETTINGS.haptics,
     keepAwake:
       typeof stored.keepAwake === 'boolean' ? stored.keepAwake : DEFAULT_SETTINGS.keepAwake,
@@ -200,6 +205,7 @@ function coerceSession(value: unknown): AttendanceSession | undefined {
     updatedAt: stored['updatedAt'] as string,
     duplicateAttempts: stored['duplicateAttempts'] as number,
     records,
+    ...(typeof stored['rosterId'] === 'string' ? { rosterId: stored['rosterId'] } : {}),
   };
 }
 
@@ -291,4 +297,102 @@ async function writeSessionIndex(session: AttendanceSession): Promise<void> {
 export async function loadSessionIndex(): Promise<SessionSummary[]> {
   const index = await readSessionIndex();
   return [...index].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+/* -------------------------------------------------------------------------- */
+/* Roster                                                                      */
+/* -------------------------------------------------------------------------- */
+
+function isRosterStudent(value: unknown): value is RosterStudent {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record['fullName'] === 'string' &&
+    record['fullName'].length > 0 &&
+    typeof record['studentId'] === 'string' &&
+    /^[0-9]+$/u.test(normalizeStudentId(record['studentId'])) &&
+    isAcademicYear(record['academicYear'])
+  );
+}
+
+function isRoster(value: unknown): value is Roster {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record['id'] === 'string' &&
+    isUuid(record['id']) &&
+    typeof record['sourceName'] === 'string' &&
+    typeof record['importedAt'] === 'string' &&
+    Array.isArray(record['students']) &&
+    record['students'].every(isRosterStudent)
+  );
+}
+
+export async function loadRoster(): Promise<Roster | undefined> {
+  const backend = await getBackend();
+  const stored = await backend.get<unknown>(STORE_KV, KEY_ROSTER);
+  return isRoster(stored) ? stored : undefined;
+}
+
+export async function saveRoster(roster: Roster): Promise<void> {
+  const backend = await getBackend();
+  await backend.set(STORE_KV, KEY_ROSTER, roster);
+}
+
+export async function clearRoster(): Promise<void> {
+  const backend = await getBackend();
+  await backend.remove(STORE_KV, KEY_ROSTER);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Pending device conflict                                                     */
+/* -------------------------------------------------------------------------- */
+
+export interface StoredPendingConflict {
+  readonly sessionId: string;
+  readonly record: AttendanceRecord;
+  readonly conflicts: readonly AttendanceRecord[];
+}
+
+function isPendingConflictRecord(value: unknown): value is AttendanceRecord {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record['id'] === 'string' &&
+    isUuid(record['id']) &&
+    typeof record['fullName'] === 'string' &&
+    typeof record['studentId'] === 'string' &&
+    typeof record['academicYear'] === 'string' &&
+    typeof record['deviceId'] === 'string' &&
+    typeof record['scannedAt'] === 'string' &&
+    typeof record['note'] === 'string' &&
+    typeof record['duplicateDeviceFlag'] === 'boolean' &&
+    (record['source'] === undefined || record['source'] === 'scan' || record['source'] === 'manual')
+  );
+}
+
+function isStoredPendingConflict(value: unknown): value is StoredPendingConflict {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record['sessionId'] === 'string' &&
+    isPendingConflictRecord(record['record']) &&
+    Array.isArray(record['conflicts']) &&
+    record['conflicts'].every(isPendingConflictRecord)
+  );
+}
+
+export async function loadPendingConflict(): Promise<StoredPendingConflict | undefined> {
+  const backend = await getBackend();
+  const stored = await backend.get<unknown>(STORE_KV, KEY_PENDING_CONFLICT);
+  return isStoredPendingConflict(stored) ? stored : undefined;
+}
+
+export async function savePendingConflict(p: StoredPendingConflict | null): Promise<void> {
+  const backend = await getBackend();
+  if (p === null) {
+    await backend.remove(STORE_KV, KEY_PENDING_CONFLICT);
+    return;
+  }
+  await backend.set(STORE_KV, KEY_PENDING_CONFLICT, p);
 }

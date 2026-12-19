@@ -12,9 +12,16 @@ import { StudentMode } from '../student/StudentMode'
 import { AttendanceMode, type AttendanceStage } from '../attendance/AttendanceMode'
 import { Dialog, ToastList } from '../ui/primitives'
 import { Icon, type IconName } from '../ui/Icon'
-import { checkCameraSupport } from '../../services/scanner/camera'
+import { checkCameraSupport } from '../../services/scanner/support'
 import { getStorageKind } from '../../services/storage/idb'
 import { loadOrCreateDeviceId } from '../../services/storage/repository'
+import {
+  getStrings,
+  LOCALES,
+  localeLabel,
+  type Locale,
+  type Strings,
+} from '../../i18n'
 
 const STAGE_KEY = 'attendance.stage';
 
@@ -33,7 +40,8 @@ export function App() {
   const [showSettings, setShowSettings] = useState(false);
 
   const [settings, updateSettings] = useAppSettings();
-  const { toasts, push, dismiss } = useToasts();
+  const t = getStrings(settings.locale);
+  const { toasts, push, dismiss, clearAll: clearToasts } = useToasts();
   const isDesktop = useMediaQuery(BREAKPOINTS.desktopRail);
 
   useEffect(() => {
@@ -67,81 +75,84 @@ export function App() {
   const notify = useCallback(
     (tone: Toast['tone'], title: string, text?: string): void => {
       const entry = text === undefined ? { tone, title } : { tone, title, text };
-      push({ ...entry, durationMs: tone === 'danger' ? 7000 : 4200 });
+      const durationMs = tone === 'danger' ? 5000 : tone === 'warn' ? 3000 : 2500;
+      push({ ...entry, durationMs });
     },
     [push],
   );
 
+  // Toasts carry already-rendered strings: a language switch must not leave
+  // the previous language on screen, so drop them when the locale changes.
+  useEffect(() => {
+    clearToasts();
+  }, [settings.locale, clearToasts]);
+
   const context = useMemo(() => {
     if (mode === 'student') {
-      return { title: 'Student pass', sub: 'QR for attendance' };
+      return { title: t.topStudentTitle, sub: t.topStudentSub };
     }
-    if (stage === 'setup') return { title: 'Attendance', sub: 'New session' };
-    if (stage === 'live') return { title: 'Attendance', sub: 'Live scanning' };
-    return { title: 'Attendance', sub: 'Review & export' };
-  }, [mode, stage]);
+    if (stage === 'setup') return { title: t.topSetupTitle, sub: t.topSetupSub };
+    if (stage === 'live') return { title: t.topLiveTitle, sub: t.topLiveSub };
+    return { title: t.topReviewTitle, sub: t.topReviewSub };
+  }, [mode, stage, t]);
 
-  const navigate = useCallback((next: AppMode): void => {
-    setMode(next);
-    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'instant' });
-  }, []);
+  const navigate = useCallback(
+    (next: AppMode): void => {
+      clearToasts();
+      setMode(next);
+      if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'instant' });
+    },
+    [clearToasts],
+  );
 
-  const cameraSupport = checkCameraSupport();
+  const cameraSupport = checkCameraSupport(settings.locale);
 
   return (
     <div className="aq-app">
       <a className="aq-skip" href="#aq-main">
-        Skip to main content
+        {t.skip}
       </a>
 
-      <nav className="aq-rail" aria-label="Primary">
+      <nav className="aq-rail" aria-label={t.navPrimary}>
         <div className="aq-brand">
           <span className="aq-brand__mark" aria-hidden="true">
             <Icon name="scan" size={18} />
           </span>
           <span>
-            <span className="aq-brand__name">Attendance QR</span>
-            <span className="aq-brand__tag">Offline first</span>
+            <span className="aq-brand__name">{t.appName}</span>
+            <span className="aq-brand__tag">{t.appTag}</span>
           </span>
         </div>
 
         <div className="aq-nav" role="list">
           <NavItem
             icon="student"
-            label="Student"
-            hint="بطاقة الطالب"
+            label={t.navStudent}
+            hint={t.navStudentHint}
             active={mode === 'student'}
             onSelect={() => navigate('student')}
           />
           <NavItem
             icon="scan"
-            label="Attendance"
-            hint="تسجيل الحضور"
+            label={t.navAttendance}
+            hint={t.navAttendanceHint}
             active={mode === 'attendance'}
             onSelect={() => navigate('attendance')}
           />
         </div>
 
         <div className="aq-raildetail">
-          {deviceId !== '' ? (
-            <div className="aq-kv">
-              <span className="aq-kv__k">Device ID</span>
-              <span className="aq-kv__v aq-mono" title={deviceId}>
-                {deviceId.slice(0, 8)}…{deviceId.slice(-4)}
-              </span>
-            </div>
-          ) : null}
           <div className="aq-row">
             <button
               type="button"
               className="aq-iconbtn"
               onClick={() => setShowSettings(true)}
-              aria-label="Settings and privacy notes"
+              aria-label={t.settingsAria}
             >
               <Icon name="settings" size={18} />
             </button>
             <span className="aq-text-xs aq-text-muted">
-              All data stays on this device.
+              {t.privacyNote}
             </span>
           </div>
         </div>
@@ -163,7 +174,7 @@ export function App() {
               type="button"
               className="aq-iconbtn"
               onClick={() => setShowSettings(true)}
-              aria-label="Settings and privacy notes"
+              aria-label={t.settingsAria}
             >
               <Icon name="settings" size={18} />
             </button>
@@ -172,22 +183,21 @@ export function App() {
 
         {!isDesktop ? (
           <div style={{ padding: 'var(--s-3) var(--s-4) 0' }}>
-            <ModeSwitch mode={mode} onChange={navigate} block />
+            <ModeSwitch mode={mode} onChange={navigate} block t={t} />
           </div>
         ) : null}
 
         {!online ? (
           <p className="aq-ribbon">
             <Icon name="wifiOff" size={15} />
-            You are offline. The app is still fully usable.
+            {t.offlineNote}
           </p>
         ) : null}
 
         {memoryOnly ? (
           <p className="aq-ribbon">
             <Icon name="alert" size={15} />
-            Storage is blocked in this browser mode, so data is kept in memory only and will be lost
-            on reload.
+            {t.memoryNote}
           </p>
         ) : null}
 
@@ -200,12 +210,13 @@ export function App() {
 
         <main className="aq-main" id="aq-main" tabIndex={-1}>
           {mode === 'student' ? (
-            <StudentMode deviceId={deviceId} />
+            <StudentMode deviceId={deviceId} t={t} locale={settings.locale} />
           ) : (
             <AttendanceMode
               settings={settings}
               haptics={settings.haptics}
               onNotify={notify}
+              onClearToasts={clearToasts}
               initialStage={stage}
               onStageChange={setStage}
             />
@@ -213,11 +224,19 @@ export function App() {
         </main>
       </div>
 
-      <ToastList toasts={toasts} onDismiss={dismiss} />
+      <ToastList
+        toasts={toasts}
+        onDismiss={dismiss}
+        notificationsLabel={t.notifications}
+        dismissLabel={t.dismiss}
+      />
 
       <SettingsDialog
+        t={t}
         open={showSettings}
         onClose={() => setShowSettings(false)}
+        locale={settings.locale}
+        onLocale={(locale) => updateSettings({ locale })}
         theme={settings.theme}
         onTheme={(theme) => updateSettings({ theme })}
         haptics={settings.haptics}
@@ -269,8 +288,11 @@ function NavItem({ icon, label, hint, active, onSelect }: NavItemProps) {
 /* -------------------------------------------------------------------------- */
 
 interface SettingsDialogProps {
+  readonly t: Strings;
   readonly open: boolean;
   readonly onClose: () => void;
+  readonly locale: Locale;
+  readonly onLocale: (locale: Locale) => void;
   readonly theme: ThemePreference;
   readonly onTheme: (theme: ThemePreference) => void;
   readonly haptics: boolean;
@@ -282,15 +304,12 @@ interface SettingsDialogProps {
   readonly deviceId: string;
 }
 
-const THEME_LABEL: Record<ThemePreference, string> = {
-  system: 'Match system',
-  light: 'Light',
-  dark: 'Dark',
-};
-
 function SettingsDialog({
+  t,
   open,
   onClose,
+  locale,
+  onLocale,
   theme,
   onTheme,
   haptics,
@@ -301,67 +320,100 @@ function SettingsDialog({
   onNotePrompt,
   deviceId,
 }: SettingsDialogProps) {
+  const themeOptions: readonly { value: ThemePreference; label: string }[] = [
+    { value: 'system', label: t.themeSystem },
+    { value: 'light', label: t.themeLight },
+    { value: 'dark', label: t.themeDark },
+  ];
+
   return (
-    <Dialog open={open} title="Settings" onClose={onClose}>
+    <Dialog open={open} title={t.settingsTitle} onClose={onClose} closeLabel={t.close}>
       <div className="aq-stack">
         <div className="aq-row aq-row--between aq-row--wrap">
-          <span className="aq-text-sm">Appearance</span>
-          <div className="aq-row">
-            {(['system', 'light', 'dark'] as const).map((option) => (
+          <span className="aq-text-sm">{t.appearance}</span>
+          <div className="aq-modeswitch">
+            {themeOptions.map((option) => (
               <button
-                key={option}
+                key={option.value}
                 type="button"
-                className="aq-btn aq-btn--sm"
-                aria-pressed={theme === option}
-                style={
-                  theme === option
-                    ? { background: 'var(--accent)', color: 'var(--accent-ink)', borderColor: 'transparent' }
-                    : undefined
-                }
-                onClick={() => onTheme(option)}
+                className="aq-modeswitch__opt"
+                aria-pressed={theme === option.value}
+                onClick={() => onTheme(option.value)}
               >
-                {THEME_LABEL[option]}
+                {option.label}
               </button>
             ))}
           </div>
         </div>
 
+        <div>
+          <div className="aq-row aq-row--between aq-row--wrap">
+            <span className="aq-text-sm">{t.language}</span>
+            <div className="aq-modeswitch">
+              {LOCALES.map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  className="aq-modeswitch__opt"
+                  aria-pressed={locale === option}
+                  onClick={() => onLocale(option)}
+                >
+                  {localeLabel(option, locale)}
+                </button>
+              ))}
+            </div>
+          </div>
+          <p className="aq-text-xs aq-text-muted" style={{ marginTop: 'var(--s-1)' }}>
+            {t.languageHint}
+          </p>
+        </div>
+
+        <div className="aq-row" style={{ marginTop: 'var(--s-2)' }}>
+          <span className="aq-text-sm" style={{ fontWeight: 640 }}>
+            {t.scannerSettings}
+          </span>
+        </div>
+
         <Toggle
-          label="Vibrate on a successful scan"
-          hint="Uses the device's vibration motor when one is available."
+          label={t.haptics}
+          hint={t.hapticsHint}
           checked={haptics}
           onChange={onHaptics}
         />
         <Toggle
-          label="Ask for a note after each scan"
-          hint="Opens a small dialog to write a remark for every student as they are recorded. Turn it off to scan without interruption and add notes later from a record."
+          label={t.notePrompt}
+          hint={t.notePromptHint}
           checked={notePromptOnScan}
           onChange={onNotePrompt}
         />
         <Toggle
-          label="Keep the screen on while scanning"
-          hint="Stops the display sleeping mid-lecture, where the browser supports it."
+          label={t.keepAwake}
+          hint={t.keepAwakeHint}
           checked={keepAwake}
           onChange={onKeepAwake}
         />
 
-        <div className="aq-kv">
-          <span className="aq-kv__k">Device ID</span>
-          <span className="aq-mono aq-text-xs" style={{ overflowWrap: 'anywhere' }}>
-            {deviceId === '' ? 'Generating…' : deviceId}
+        <div
+          className="aq-kv"
+          style={{
+            marginTop: 'var(--s-3)',
+            paddingTop: 'var(--s-3)',
+            borderTop: '1px solid var(--line)',
+          }}
+        >
+          <span className="aq-kv__k">{t.deviceId}</span>
+          <span
+            className="aq-kv__v aq-mono aq-text-xs"
+            title={deviceId === '' ? undefined : deviceId}
+            style={{ overflowWrap: 'anywhere' }}
+          >
+            {deviceId === '' ? t.generating : `${deviceId.slice(0, 8)}…${deviceId.slice(-4)}`}
           </span>
         </div>
 
-        <p className="aq-text-xs aq-text-muted">
-          The Device ID is a random value stored in this browser. It is used only to flag several
-          attendance records that share one identifier. It is not a hardware address, it cannot
-          identify a physical handset with certainty, and a student can defeat it by clearing site
-          data or using a different browser.
-        </p>
+        <p className="aq-text-xs aq-text-muted">{t.deviceExplain}</p>
 
-        <p className="aq-text-xs aq-text-muted">
-          No analytics, no accounts, no server. The app works fully offline once it has loaded.
-        </p>
+        <p className="aq-text-xs aq-text-muted">{t.noAnalytics}</p>
       </div>
     </Dialog>
   );
@@ -381,12 +433,16 @@ function Toggle({ label, hint, checked, onChange }: ToggleProps) {
         <span className="aq-text-sm">{label}</span>
         {hint !== undefined ? <span className="aq-text-xs aq-text-muted">{hint}</span> : null}
       </span>
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(event) => onChange(event.target.checked)}
-        style={{ width: '1.15rem', height: '1.15rem', accentColor: 'var(--accent)' }}
-      />
+      <span className="aq-switch">
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={(event) => onChange(event.target.checked)}
+        />
+        <span className="aq-switch__track" aria-hidden="true">
+          <span className="aq-switch__knob" />
+        </span>
+      </span>
     </label>
   )
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { AttendanceQrPayload } from '../types/qr'
 import { validateScannedQr } from '../lib/validation/qr'
 import type { FrameSampler, ScanCooldown } from '../services/scanner/decode'
+import { getStrings, type Locale } from '../i18n'
 
 export type ScannerStatus =
   | 'idle'
@@ -42,6 +43,7 @@ export function useScanner(
   active: boolean,
   keepAwake: boolean,
   onOutcome: (outcome: ScannerOutcome) => void,
+  locale: Locale = 'en',
 ): ScannerController {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -78,6 +80,7 @@ export function useScanner(
     samplerRef.current?.dispose();
     samplerRef.current = null;
     setTorchOn(false);
+    setTorchSupported(false);
   }, []);
 
   useEffect(() => teardown, [teardown]);
@@ -106,8 +109,11 @@ export function useScanner(
          */
         const parsed = validateScannedQr(text, Date.now());
         if (!parsed.ok) {
-          // Keep re-reading the same rejected code silent for a while.
-          cooldown.ignoreFor(text, REJECT_SILENCE_MS);
+          // Keep re-reading the same rejected code silent for a while. The
+          // monotonic `now` must be passed explicitly: the default is the
+          // wall clock, which would mute the payload for ~forever when
+          // compared against animation-frame timestamps in `shouldIgnore`.
+          cooldown.ignoreFor(text, REJECT_SILENCE_MS, now);
         }
         outcomeRef.current(
           parsed.ok
@@ -121,18 +127,29 @@ export function useScanner(
     frameRef.current = requestAnimationFrame(tick);
   }, []);
 
+  /** Acquire the wake lock and forget it again when the browser releases it. */
+  const acquireWakeLock = useCallback(async (): Promise<WakeLockSentinel | null> => {
+    const { requestWakeLock } = await import('../services/scanner/camera');
+    const sentinel = await requestWakeLock();
+    if (sentinel !== null) {
+      sentinel.addEventListener('release', () => {
+        if (wakeLockRef.current === sentinel) wakeLockRef.current = null;
+      });
+    }
+    return sentinel;
+  }, []);
+
   const start = useCallback(() => {
     const run = async (): Promise<void> => {
       if (streamRef.current !== null) return;
       setStatus('starting');
 
-      const [{ startCamera, attachStream, setTorch, requestWakeLock }, decodeModule] =
-        await Promise.all([
-          import('../services/scanner/camera'),
-          import('../services/scanner/decode'),
-        ]);
+      const [{ startCamera, attachStream, setTorch }, decodeModule] = await Promise.all([
+        import('../services/scanner/camera'),
+        import('../services/scanner/decode'),
+      ]);
 
-      const result = await startCamera({ facingMode });
+      const result = await startCamera({ facingMode, locale });
       if (!result.ok) {
         setStatus({ error: result.message });
         return;
@@ -143,7 +160,7 @@ export function useScanner(
       if (video === null) {
         for (const track of result.stream.getTracks()) track.stop();
         streamRef.current = null;
-        setStatus({ error: 'The scanner view is not available.' });
+        setStatus({ error: getStrings(locale).scannerViewUnavailable });
         return;
       }
 
@@ -154,15 +171,21 @@ export function useScanner(
       decodeModule.preloadDecoder();
 
       if (keepAwake) {
-        wakeLockRef.current = await requestWakeLock();
+        const sentinel = await acquireWakeLock();
+        // Teardown or Stop may have run while the lock was being requested;
+        // never keep a lock (or continue starting) for a dead stream.
+        if (streamRef.current !== result.stream) {
+          await sentinel?.release().catch(() => undefined);
+          return;
+        }
+        wakeLockRef.current = sentinel;
       }
 
       try {
         decoderRef.current = await decodeModule.loadDecoder();
       } catch {
-        for (const track of result.stream.getTracks()) track.stop();
-        streamRef.current = null;
-        setStatus({ error: 'The QR reader could not be loaded.' });
+        teardown();
+        setStatus({ error: getStrings(locale).qrReaderLoadFail });
         return;
       }
 
@@ -170,9 +193,8 @@ export function useScanner(
         try {
           samplerRef.current = new decodeModule.FrameSampler();
         } catch {
-          for (const track of result.stream.getTracks()) track.stop();
-          streamRef.current = null;
-          setStatus({ error: 'This browser cannot read camera frames for decoding.' });
+          teardown();
+          setStatus({ error: getStrings(locale).frameSamplerFail });
           return;
         }
       }
@@ -183,9 +205,9 @@ export function useScanner(
 
     run().catch(() => {
       teardown();
-      setStatus({ error: 'The scanner could not be started.' });
+      setStatus({ error: getStrings(locale).scannerStartFail });
     });
-  }, [facingMode, keepAwake, loop, teardown]);
+  }, [facingMode, keepAwake, loop, teardown, acquireWakeLock, locale]);
 
   const stop = useCallback(() => {
     teardown();
@@ -224,7 +246,19 @@ export function useScanner(
   startRef.current = start;
 
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      // The scanner view unmounts with the stage (live → review), but this
+      // hook is owned by AttendanceMode and stays mounted. Release the camera
+      // now instead of leaving tracks capturing behind the review screen, and
+      // reset to idle so returning to Live starts cleanly instead of showing
+      // a wedged "running" over a black preview.
+      if (streamRef.current !== null || frameRef.current !== null) {
+        teardown();
+        loadedFacing.current = facingMode;
+        setStatus('idle');
+      }
+      return;
+    }
     if (loadedFacing.current === facingMode) return;
 
     const wasRunning = statusRef.current === 'running';
@@ -233,6 +267,32 @@ export function useScanner(
     setStatus('idle');
     if (wasRunning) startRef.current();
   }, [active, facingMode, teardown]);
+
+  /*
+   * Browsers release the wake lock automatically when the page is hidden.
+   * Reacquire it when the scanner is still running and the page becomes
+   * visible again, so `keepAwake` does not silently stop working after the
+   * first backgrounding.
+   */
+  useEffect(() => {
+    if (!active || !keepAwake) return;
+    const onVisibility = (): void => {
+      if (document.visibilityState !== 'visible') return;
+      if (statusRef.current !== 'running' || streamRef.current === null) return;
+      if (wakeLockRef.current !== null) return;
+      void acquireWakeLock()
+        .then((sentinel) => {
+          if (streamRef.current !== null && wakeLockRef.current === null) {
+            wakeLockRef.current = sentinel;
+          } else {
+            void sentinel?.release().catch(() => undefined);
+          }
+        })
+        .catch(() => undefined);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [active, keepAwake, acquireWakeLock]);
 
   return {
     status,

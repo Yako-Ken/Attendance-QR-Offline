@@ -6,6 +6,22 @@
  * deliberately excluded from the exported workbook.
  */
 
+import type { AcademicYear } from './student';
+
+export interface RosterStudent {
+  readonly fullName: string;
+  readonly studentId: string;
+  readonly academicYear: AcademicYear;
+}
+
+export interface Roster {
+  readonly id: string;
+  readonly sourceName: string;
+  /** ISO-8601 */
+  readonly importedAt: string;
+  readonly students: readonly RosterStudent[];
+}
+
 export interface AttendanceRecord {
   readonly id: string;
   fullName: string;
@@ -27,6 +43,8 @@ export interface AttendanceRecord {
    * its own worksheet column.
    */
   note: string;
+  /** How this record entered the session. Optional for backward compat with stored sessions. */
+  readonly source?: 'scan' | 'manual';
 }
 
 export interface AttendanceSession {
@@ -40,6 +58,8 @@ export interface AttendanceSession {
   duplicateAttempts: number;
   /** Chronological order of acceptance. */
   records: AttendanceRecord[];
+  /** Roster this session was taken from, if any. */
+  readonly rosterId?: string;
 }
 
 export interface SessionStats {

@@ -12,8 +12,10 @@ import type { AttendanceRecord } from '../../types/attendance'
 import { NOTE_MAX, normalizeNote } from '../../lib/attendance/engine'
 import { Dialog, Field, Notice } from '../ui/primitives'
 import { Icon } from '../ui/Icon'
+import type { Strings } from '../../i18n'
 
 export interface NoteDialogProps {
+  readonly t: Strings;
   readonly record: AttendanceRecord | null;
   /** True when opened by the post-scan prompt rather than by the note button. */
   readonly prompted: boolean;
@@ -21,7 +23,7 @@ export interface NoteDialogProps {
   readonly onClose: () => void;
 }
 
-export function NoteDialog({ record, prompted, onSave, onClose }: NoteDialogProps) {
+export function NoteDialog({ t, record, prompted, onSave, onClose }: NoteDialogProps) {
   const [value, setValue] = useState('');
   const [seed, setSeed] = useState<string | null>(null);
 
@@ -43,30 +45,28 @@ export function NoteDialog({ record, prompted, onSave, onClose }: NoteDialogProp
   return (
     <Dialog
       open={record !== null}
-      title={prompted ? 'Add a note' : 'Edit note'}
+      title={prompted ? t.noteAdd : t.noteEdit}
       description={
         record === null
           ? undefined
-          : `${record.fullName} · ${record.studentId} — recorded at year ${record.academicYear}`
+          : t.noteRecorded(record.fullName, record.studentId, record.academicYear)
       }
       onClose={onClose}
+      closeLabel={t.close}
       footer={
         <>
           <button type="submit" form="aq-note-form" className="aq-btn aq-btn--primary">
             <Icon name="check" size={16} />
-            Save note
+            {t.saveNote}
           </button>
           <button type="button" className="aq-btn aq-btn--ghost" onClick={onClose}>
-            {prompted ? 'Skip' : 'Cancel'}
+            {prompted ? t.skipNote : t.cancel}
           </button>
         </>
       }
     >
       <form id="aq-note-form" onSubmit={submit} className="aq-stack" noValidate>
-        <Field
-          label={`Note · ملاحظة (${NOTE_MAX} characters max)`}
-          hint="For example a mark, a late arrival, or a warning. Saved with this student and exported to the worksheet."
-        >
+        <Field label={t.noteLabel(NOTE_MAX)} hint={t.noteHint}>
           {({ id, describedBy }) => (
             <textarea
               id={id}
@@ -77,7 +77,7 @@ export function NoteDialog({ record, prompted, onSave, onClose }: NoteDialogProp
               rows={4}
               maxLength={NOTE_MAX}
               autoFocus
-              placeholder="Scored 18/20 in the quiz"
+              placeholder={t.notePh}
               dir="auto"
             />
           )}
@@ -85,15 +85,13 @@ export function NoteDialog({ record, prompted, onSave, onClose }: NoteDialogProp
 
         {trimmed !== value.trim() ? (
           <p className="aq-field__hint">
-            {value.length > NOTE_MAX
-              ? `Notes are limited to ${NOTE_MAX} characters; the rest will be dropped.`
-              : 'Extra spaces and line breaks are removed when the note is saved.'}
+            {value.length > NOTE_MAX ? t.noteTrimLong(NOTE_MAX) : t.noteTrimSpaces}
           </p>
         ) : null}
 
         {prompted ? (
           <Notice tone="default" icon="info">
-            The student is already recorded. Skipping this dialog simply leaves the note empty.
+            {t.notePromptInfo}
           </Notice>
         ) : null}
       </form>

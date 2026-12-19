@@ -208,6 +208,9 @@ export function readStoredZip(archive: Uint8Array): ReadZipEntry[] {
     const extraLength = view.getUint16(pointer + 30, true);
     const commentLength = view.getUint16(pointer + 32, true);
     const localOffset = view.getUint32(pointer + 42, true);
+    if (pointer + 46 + nameLength > archive.length) {
+      throw new Error(`Central directory entry ${i} extends past the archive.`);
+    }
     const path = decoder.decode(archive.subarray(pointer + 46, pointer + 46 + nameLength));
 
     if (view.getUint32(localOffset, true) !== LOCAL_HEADER) {
@@ -216,6 +219,9 @@ export function readStoredZip(archive: Uint8Array): ReadZipEntry[] {
     const localNameLength = view.getUint16(localOffset + 26, true);
     const localExtraLength = view.getUint16(localOffset + 28, true);
     const dataStart = localOffset + 30 + localNameLength + localExtraLength;
+    if (dataStart < 0 || dataStart + size > archive.length) {
+      throw new Error(`Entry ${path} extends past the archive.`);
+    }
     entries.push({ path, data: archive.subarray(dataStart, dataStart + size) });
 
     pointer += 46 + nameLength + extraLength + commentLength;

@@ -1,9 +1,13 @@
 /** App-wide settings and storage capability reporting. */
 
+import type { Locale } from '../i18n';
+
 export type ThemePreference = 'system' | 'light' | 'dark';
 
 export interface AppSettings {
   theme: ThemePreference;
+  /** UI language. 'ar' renders the full RTL layout, 'en' renders LTR. */
+  locale: Locale;
   /** Short vibration on successful scan when the device supports it. */
   haptics: boolean;
   /** Request a screen wake lock while the scanner is running. */
@@ -14,6 +18,8 @@ export interface AppSettings {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
+  // Arabic-first: every component renders through getStrings(settings.locale).
+  locale: 'ar',
   haptics: true,
   keepAwake: true,
   notePromptOnScan: true,

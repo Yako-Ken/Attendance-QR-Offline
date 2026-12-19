@@ -3,8 +3,10 @@
  *
  * Nothing is uploaded: the workbook is produced in memory, handed to the
  * browser, and either saved or passed to the platform share sheet. Every
- * capability is feature-detected, and a failed share is reported as a failure
- * rather than being silently downgraded to a download.
+ * capability is feature-detected. Sharing is attempted only when the platform
+ * can actually share files; a user cancel is reported as a cancel, and any
+ * other share failure falls back to a download (reported as such), because a
+ * saved file is always better than no file.
  */
 
 export type DeliveryResult =
@@ -34,10 +36,10 @@ export function createWorkbookBlob(bytes: Uint8Array): Blob {
 export function canShareFiles(file: File): boolean {
   const nav = navigator;
   if (typeof nav.share !== 'function') return false;
-  const canShare = (nav as Navigator & { canShare?: (data?: ShareData) => boolean }).canShare;
-  if (typeof canShare !== 'function') return false;
+  const navWithCanShare = nav as Navigator & { canShare?: (data?: ShareData) => boolean };
+  if (typeof navWithCanShare.canShare !== 'function') return false;
   try {
-    return canShare.call(nav, { files: [file] });
+    return navWithCanShare.canShare({ files: [file] });
   } catch {
     return false;
   }
@@ -50,13 +52,16 @@ export function downloadBlob(blob: Blob, fileName: string): void {
   anchor.download = fileName;
   anchor.rel = 'noopener';
   anchor.style.display = 'none';
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  // Revoking immediately can cancel the download in some browsers.
-  window.setTimeout(() => {
-    URL.revokeObjectURL(url);
-  }, 30_000);
+  try {
+    document.body.append(anchor);
+    anchor.click();
+  } finally {
+    anchor.remove();
+    // Revoking immediately can cancel the download in some browsers.
+    window.setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 30_000);
+  }
 }
 
 export async function shareOrDownload(
@@ -101,16 +106,5 @@ export function downloadWorkbook(bytes: Uint8Array, fileName: string): DeliveryR
       method: 'none',
       reason: 'Your browser could not save the file. Your attendance session is still saved locally.',
     };
-  }
-}
-
-/** Short haptic pulse; silently absent on devices without a vibrator. */
-export function pulse(kind: 'success' | 'warning' | 'error'): void {
-  if (typeof navigator.vibrate !== 'function') return;
-  const pattern = kind === 'success' ? 18 : kind === 'warning' ? [22, 60, 22] : [40, 70, 40];
-  try {
-    navigator.vibrate(pattern);
-  } catch {
-    /* Vibration is a nicety, never a requirement. */
   }
 }

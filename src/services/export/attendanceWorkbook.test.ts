@@ -2,15 +2,15 @@
  * Workbook export.
  *
  * These assertions are the privacy contract: the worksheet must contain exactly
- * the six approved columns, and neither the Device ID nor the duplicate status
- * may appear anywhere in the archive — including in hidden sheets or styles.
+ * the seven approved columns (including Status: Present/Absent), and neither
+ * the Device ID nor the duplicate flag may appear anywhere in the archive —
+ * including in hidden sheets or styles.
  */
 
 import { describe, expect, it } from 'vitest'
-import type { AttendanceSession } from '../../types/attendance'
+import type { AttendanceSession, RosterStudent } from '../../types/attendance'
+import { EXPORT_COLUMNS, FORBIDDEN_EXPORT_TOKENS } from './columns'
 import {
-  EXPORT_COLUMNS,
-  FORBIDDEN_EXPORT_TOKENS,
   buildAttendanceWorkbook,
   buildSheetXml,
   escapeXml,
@@ -65,12 +65,18 @@ function session(overrides: Partial<AttendanceSession> = {}): AttendanceSession 
 
 const formatter = (iso: string): string => iso;
 
-function workbookFor(value = session()): WorkbookResult {
-  return buildAttendanceWorkbook(value, formatter, FIXED_DATE);
+function workbookFor(
+  value = session(),
+  roster?: readonly RosterStudent[],
+): WorkbookResult {
+  return buildAttendanceWorkbook(value, formatter, FIXED_DATE, roster);
 }
 
-function sheetXmlOf(value = session()): string {
-  const entries = readStoredZip(workbookFor(value).bytes);
+function sheetXmlOf(
+  value = session(),
+  roster?: readonly RosterStudent[],
+): string {
+  const entries = readStoredZip(workbookFor(value, roster).bytes);
   const sheet = entries.find((entry) => entry.path === 'xl/worksheets/sheet1.xml');
   if (sheet === undefined) throw new Error('sheet1.xml missing from the archive');
   return new TextDecoder().decode(sheet.data);
@@ -111,7 +117,7 @@ describe('zip writer', () => {
 });
 
 describe('worksheet structure', () => {
-  it('declares exactly the six approved columns, in order', () => {
+  it('declares exactly the seven approved columns, in order', () => {
     expect([...EXPORT_COLUMNS]).toEqual([
       'No.',
       'Full Name',
@@ -119,10 +125,11 @@ describe('worksheet structure', () => {
       'Academic Year',
       'Recorded At',
       'Note',
+      'Status',
     ]);
   });
 
-  it('writes those six headers in row 1', () => {
+  it('writes those seven headers in row 1', () => {
     const xml = sheetXmlOf();
 
     for (const column of EXPORT_COLUMNS) {
@@ -130,13 +137,13 @@ describe('worksheet structure', () => {
     }
   });
 
-  it('emits no header beyond column F', () => {
+  it('emits no header beyond column G', () => {
     const xml = sheetXmlOf();
     const headerRow = xml.slice(xml.indexOf('<row r="1">'), xml.indexOf('</row>'));
     const references = headerRow.match(/r="([A-Z]+)1"/g) ?? [];
 
-    expect(references).toHaveLength(6);
-    expect(references.at(-1)).toBe('r="F1"');
+    expect(references).toHaveLength(7);
+    expect(references.at(-1)).toBe('r="G1"');
   });
 
   it('creates one worksheet only, with no hidden sheets', () => {
@@ -147,7 +154,7 @@ describe('worksheet structure', () => {
   });
 
   it('declares the correct dimension', () => {
-    expect(sheetXmlOf()).toContain('<dimension ref="A1:F4" />'.replace(' />', '/>'));
+    expect(sheetXmlOf()).toContain('<dimension ref="A1:G4" />'.replace(' />', '/>'));
   });
 
   it('numbers rows from 1 in sequence', () => {
@@ -191,7 +198,7 @@ describe('student IDs keep their leading zeros', () => {
   });
 });
 
-describe('privacy: Device ID and status never reach the file', () => {
+describe('privacy: Device ID never reaches the file; Status is approved', () => {
   it('omits every forbidden token from every part of the archive', () => {
     const decoder = new TextDecoder();
     const entries = readStoredZip(workbookFor().bytes);
@@ -231,8 +238,8 @@ describe('privacy: Device ID and status never reach the file', () => {
   it('does not leak the field names even as hidden columns', () => {
     const xml = sheetXmlOf();
 
-    expect(xml).not.toMatch(/<col [^>]*max="7"/);
-    expect(xml).not.toMatch(/<c r="[GHIJ]\d+"/);
+    expect(xml).not.toMatch(/<col [^>]*max="8"/);
+    expect(xml).not.toMatch(/<c r="[HIJK]\d+"/);
   });
 
   it('keeps the Device ID available inside the app for duplicate detection', () => {
@@ -261,7 +268,7 @@ describe('content handling', () => {
   it('produces a valid worksheet for an empty session', () => {
     const xml = buildSheetXml({ sheetName: 'CS-3-A', rows: [] });
 
-    expect(xml).toContain('<dimension ref="A1:F1"/>');
+    expect(xml).toContain('<dimension ref="A1:G1"/>');
     expect(xml).not.toContain('<row r="2">');
   });
 

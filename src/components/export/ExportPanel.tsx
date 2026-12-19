@@ -9,23 +9,26 @@
  */
 
 import { useCallback, useMemo, useState } from 'react'
-import type { AttendanceSession } from '../../types/attendance'
+import type { AttendanceSession, RosterStudent } from '../../types/attendance'
 import type { ToastTone } from '../../types/app'
-import { EXPORT_COLUMNS, FORBIDDEN_EXPORT_TOKENS } from '../../services/export/attendanceWorkbook'
+import { EXPORT_COLUMNS, FORBIDDEN_EXPORT_TOKENS } from '../../services/export/columns'
 import { attendanceFileNameWithTime } from '../../lib/util/filename'
 import { sanitizeExportName } from '../../lib/util/exportName'
 import { formatDateTime, localDateStamp } from '../../lib/util/time'
-import { downloadWorkbook, shareOrDownload } from '../../services/export/deliver'
 import { Field } from '../ui/primitives'
 import { Icon } from '../ui/Icon'
+import type { Strings } from '../../i18n'
 
 export interface ExportPanelProps {
+  readonly t: Strings;
   readonly session: AttendanceSession;
+  /** When supplied, roster students absent from the session export as Absent rows. */
+  readonly rosterStudents?: readonly RosterStudent[];
   readonly onNotify: (tone: ToastTone, title: string, text?: string) => void;
 }
 
 
-export function ExportPanel({ session, onNotify }: ExportPanelProps) {
+export function ExportPanel({ t, session, rosterStudents, onNotify }: ExportPanelProps) {
   const [busy, setBusy] = useState<'download' | 'share' | null>(null);
 
   const generated = useMemo(() => {
@@ -48,17 +51,17 @@ export function ExportPanel({ session, onNotify }: ExportPanelProps) {
     const { buildAttendanceWorkbook: build } = await import(
       '../../services/export/attendanceWorkbook'
     );
-    return build(session, formatDateTime).bytes;
-  }, [session]);
+    return build(session, formatDateTime, new Date(), { roster: rosterStudents }).bytes;
+  }, [session, rosterStudents]);
 
   const run = useCallback(
     async (mode: 'download' | 'share'): Promise<void> => {
       if (session.records.length === 0) {
-        onNotify('warn', 'There is nothing to export yet', 'Record at least one student first.');
+        onNotify('warn', t.nothingToExport, t.nothingToExportBody);
         return;
       }
       if (invalid) {
-        onNotify('warn', 'The file name is not usable', 'Use letters, digits, or dashes.');
+        onNotify('warn', t.fileNameUnusable, t.fileNameUnusableBody);
         return;
       }
 
@@ -71,16 +74,14 @@ export function ExportPanel({ session, onNotify }: ExportPanelProps) {
         const decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
         const leaked = FORBIDDEN_EXPORT_TOKENS.find((token) => decoded.includes(token));
         if (leaked !== undefined) {
-          onNotify(
-            'danger',
-            'The export was blocked',
-            'Internal detection fields must never appear in the workbook.',
-          );
+          onNotify('danger', t.exportBlocked, t.exportBlockedBody);
           return;
         }
 
         if (mode === 'share') {
-          const { createWorkbookBlob } = await import('../../services/export/deliver');
+          const { createWorkbookBlob, shareOrDownload } = await import(
+            '../../services/export/deliver'
+          );
           const result = await shareOrDownload(
             createWorkbookBlob(bytes),
             cleanName,
@@ -89,48 +90,41 @@ export function ExportPanel({ session, onNotify }: ExportPanelProps) {
           if (!result.ok) {
             onNotify(
               'warn',
-              result.reason === 'cancelled' ? 'Sharing was cancelled' : 'Sharing was not available',
-              result.reason === 'cancelled' ? undefined : 'The file was downloaded instead.',
+              result.reason === 'cancelled' ? t.shareCancelled : t.shareUnavailable,
+              result.reason === 'cancelled' ? undefined : t.shareDownloaded,
             );
             return;
           }
           onNotify(
             'ok',
-            result.method === 'share' ? 'Workbook shared' : 'Sharing unavailable — file downloaded',
-            result.method === 'share' ? undefined : 'This device cannot share files directly.',
+            result.method === 'share' ? t.workbookShared : t.workbookDownloaded,
+            result.method === 'share' ? undefined : t.workbookDownloadedBody,
           );
           return;
         }
 
+        const { downloadWorkbook } = await import('../../services/export/deliver');
         const result = downloadWorkbook(bytes, cleanName);
         if (!result.ok) {
-          onNotify('danger', 'The Excel file could not be saved', result.reason);
+          onNotify('danger', t.excelFailSave, result.reason);
           return;
         }
-        onNotify(
-          'ok',
-          'Excel file saved',
-          `${session.records.length} student${session.records.length === 1 ? '' : 's'} written to ${cleanName}`,
-        );
+        onNotify('ok', t.excelSaved, t.excelSavedBody(session.records.length, cleanName));
       } catch {
-        onNotify(
-          'danger',
-          'The Excel file could not be generated',
-          'Your attendance session is still saved locally.',
-        );
+        onNotify('danger', t.excelFailGen, t.excelFailBody);
       } finally {
         setBusy(null);
       }
     },
-    [build, cleanName, invalid, onNotify, session.records.length, session.sectionName],
+    [build, cleanName, invalid, onNotify, session.records.length, session.sectionName, t],
   );
 
   return (
     <div className="aq-export">
       <Field
-        label="File name · اسم الملف"
-        error={invalid ? 'This name is empty once the characters your system forbids are removed.' : undefined}
-        hint="Saved exactly as written, minus characters Windows and macOS reject."
+        label={t.fileName}
+        error={invalid ? t.fileNameInvalid : undefined}
+        hint={t.fileNameHint}
       >
         {({ id, describedBy, invalid: fieldInvalid }) => (
           <input
@@ -151,49 +145,45 @@ export function ExportPanel({ session, onNotify }: ExportPanelProps) {
       </Field>
 
       <div>
-        <p className="aq-label">Worksheet columns</p>
-        <div className="aq-columns">
-          {EXPORT_COLUMNS.map((column) => (
-            <span className="aq-column" key={column}>
-              {column}
-            </span>
-          ))}
-        </div>
+        <p className="aq-label">{t.columns}</p>
+        <p
+          className="aq-text-xs aq-text-muted"
+          dir="ltr"
+          style={{ textAlign: 'left', fontSize: 'var(--text-2xs)' }}
+        >
+          {EXPORT_COLUMNS.join(' · ')}
+        </p>
         <p className="aq-text-xs aq-text-muted" style={{ marginTop: 'var(--s-2)' }}>
-          The Device ID and the duplicate flag are used inside the app only. They are never written to
-          the file.
+          {t.columnsNote}
         </p>
       </div>
 
-      <div className="aq-row" style={{ flexWrap: 'wrap' }}>
+      <div className="aq-row">
         <button
           type="button"
           className="aq-btn aq-btn--primary"
           onClick={() => void run('download')}
           disabled={busy !== null}
-          style={{ flex: '1 1 12rem' }}
+          style={{ flex: '1 1 0', minWidth: 0 }}
         >
           {busy === 'download' ? <span className="aq-btn__spinner" aria-hidden="true" /> : null}
           <Icon name="download" size={17} />
-          Download Excel
+          {t.downloadExcel}
         </button>
         <button
           type="button"
           className="aq-btn"
           onClick={() => void run('share')}
           disabled={busy !== null}
-          style={{ flex: '1 1 12rem' }}
+          style={{ flex: '1 1 0', minWidth: 0 }}
         >
           {busy === 'share' ? <span className="aq-btn__spinner" aria-hidden="true" /> : null}
           <Icon name="share" size={17} />
-          Share Excel
+          {t.shareExcel}
         </button>
       </div>
 
-      <p className="aq-text-xs aq-text-muted">
-        If this device cannot share files, <strong>Share</strong> saves the file instead — the app
-        detects that automatically.
-      </p>
+      <p className="aq-text-xs aq-text-muted">{t.shareFallback}</p>
     </div>
   );
 }

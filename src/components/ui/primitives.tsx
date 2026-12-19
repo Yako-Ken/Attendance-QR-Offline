@@ -21,6 +21,8 @@ export interface DialogProps {
   readonly tone?: 'default' | 'warn';
   readonly wide?: boolean;
   readonly onClose?: () => void;
+  readonly closeLabel?: string;
+  readonly warningLabel?: string;
   readonly children: ReactNode;
   readonly footer?: ReactNode;
 }
@@ -32,6 +34,8 @@ export function Dialog({
   tone = 'default',
   wide = false,
   onClose,
+  closeLabel = 'Close',
+  warningLabel = 'Warning',
   children,
   footer,
 }: DialogProps) {
@@ -114,7 +118,7 @@ export function Dialog({
               type="button"
               className="aq-iconbtn aq-dialog__close"
               onClick={onClose}
-              aria-label="Close"
+              aria-label={closeLabel}
             >
               <Icon name="x" size={18} />
             </button>
@@ -122,7 +126,7 @@ export function Dialog({
         </div>
         <div className="aq-dialog__body">{children}</div>
         {footer !== undefined ? <div className="aq-dialog__foot">{footer}</div> : null}
-        {tone === 'warn' ? <span className="aq-sr">Warning</span> : null}
+        {tone === 'warn' ? <span className="aq-sr">{warningLabel}</span> : null}
       </div>
     </div>
   );
@@ -151,8 +155,8 @@ export function Field({ label, error, hint, required = false, children }: FieldP
   return (
     <div className="aq-field">
       <label className="aq-label" htmlFor={id}>
+        {required ? <span aria-hidden="true">* </span> : null}
         {label}
-        {required ? <span aria-hidden="true"> *</span> : null}
       </label>
       {children({ id, describedBy: describedBy === '' ? undefined : describedBy, invalid: error !== undefined })}
       {error !== undefined ? (
@@ -218,6 +222,8 @@ export function EmptyState({ icon = 'inbox', title, children }: EmptyStateProps)
 export interface ToastListProps {
   readonly toasts: readonly Toast[];
   readonly onDismiss: (id: string) => void;
+  readonly notificationsLabel?: string;
+  readonly dismissLabel?: string;
 }
 
 const TOAST_ICONS: Record<Toast['tone'], IconName> = {
@@ -227,12 +233,17 @@ const TOAST_ICONS: Record<Toast['tone'], IconName> = {
   info: 'info',
 };
 
-export function ToastList({ toasts, onDismiss }: ToastListProps) {
+export function ToastList({
+  toasts,
+  onDismiss,
+  notificationsLabel = 'Notifications',
+  dismissLabel = 'Dismiss notification',
+}: ToastListProps) {
   const dismiss = useCallback((id: string) => onDismiss(id), [onDismiss]);
   if (toasts.length === 0) return null;
 
   return (
-    <div className="aq-toasts" role="region" aria-label="Notifications">
+    <div className="aq-toasts" role="region" aria-label={notificationsLabel}>
       {toasts.map((toast) => (
         <div
           key={toast.id}
@@ -262,7 +273,7 @@ export function ToastList({ toasts, onDismiss }: ToastListProps) {
             type="button"
             className="aq-iconbtn aq-dialog__close"
             onClick={() => dismiss(toast.id)}
-            aria-label="Dismiss notification"
+            aria-label={dismissLabel}
           >
             <Icon name="x" size={16} />
           </button>
