@@ -11,7 +11,7 @@
  * required.
  */
 
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -65,9 +65,18 @@ function check(label, condition, detail = '') {
   return ok;
 }
 
+/** First working Python on PATH: `python`, then `python3`, then the Windows `py` launcher. */
+function pythonCommand() {
+  for (const candidate of ['python', 'python3', 'py']) {
+    const probe = spawnSync(candidate, ['--version'], { encoding: 'utf8' });
+    if (probe.status === 0) return candidate;
+  }
+  throw new Error('No Python interpreter found (tried python, python3, py).');
+}
+
 function makeCamera(student, file) {
   const printed = execFileSync(
-    'python',
+    pythonCommand(),
     [
       join(root, 'qa', 'make_fake_camera.py'),
       file,
@@ -81,6 +90,16 @@ function makeCamera(student, file) {
   const stamped = /"issuedAt":(\d+)/.exec(printed);
   if (stamped !== null) cameraIssuedAt = Number(stamped[1]);
   return file;
+}
+
+/** Kill a spawned child and its whole tree; on Windows a shell wrapper's plain kill orphans vite. */
+function killTree(child) {
+  if (child === null || child.pid === undefined) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+  } else {
+    child.kill('SIGTERM');
+  }
 }
 
 function startPreview() {
@@ -203,6 +222,36 @@ const page = await context.newPage();
     await page.waitForSelector('.aq-app');
     check('app shell renders', (await page.locator('.aq-app').count()) === 1);
 
+    /* ------------- Default locale is Arabic; switch to English ------------- */
+
+    const defaultLocale = await page.evaluate(() => ({
+      lang: document.documentElement.lang,
+      dir: document.documentElement.dir,
+    }));
+    check(
+      'Arabic is the default locale (RTL)',
+      defaultLocale.lang === 'ar' && defaultLocale.dir === 'rtl',
+      JSON.stringify(defaultLocale),
+    );
+    await shot(page, '00-arabic-default-phone');
+
+    // Switch through the real settings UI, exactly as a user would. The rest
+    // of this run exercises the English UI, whose labels the selectors below
+    // were written against.
+    await page.getByRole('button', { name: /إعدادات|Settings/ }).last().click();
+    await page.waitForSelector('.aq-dialog__title', { timeout: 10000 });
+    await page.getByRole('button', { name: 'English', exact: true }).click();
+    await page.getByRole('button', { name: /Close|إغلاق/ }).click();
+    const switchedLocale = await page.evaluate(() => ({
+      lang: document.documentElement.lang,
+      dir: document.documentElement.dir,
+    }));
+    check(
+      'settings switch flips the UI to English (LTR)',
+      switchedLocale.lang === 'en' && switchedLocale.dir === 'ltr',
+      JSON.stringify(switchedLocale),
+    );
+
     const manifest = await page.evaluate(async () => {
       const link = document.querySelector('link[rel="manifest"]');
       if (link === null) return null;
@@ -229,15 +278,30 @@ const page = await context.newPage();
     check('student ID keeps leading zeros on screen', shownId?.trim() === '001234', shownId ?? '');
     await shot(page, '02-student-pass-phone');
 
-    const deviceIdBefore = await page.locator('.aq-kv__v.aq-mono').first().textContent();
+    // The Device ID is only displayed in Settings now; read it there so this
+    // check measures the stored identifier, not whatever renders first.
+    const readDeviceId = async () => {
+      await page.getByRole('button', { name: /Settings/ }).last().click();
+      await page.waitForSelector('.aq-dialog__title', { timeout: 10000 });
+      const id = await page.locator('.aq-dialog .aq-kv .aq-mono').textContent();
+      await page.getByRole('button', { name: /Close/ }).click();
+      await page.waitForTimeout(300);
+      return id?.trim() ?? '';
+    };
+
+    const deviceIdBefore = await readDeviceId();
 
     await page.reload();
     await page.waitForSelector('canvas.aq-pass__canvas', { timeout: 10000 });
     const afterReload = await page.locator('.aq-pass__ids .aq-mono').first().textContent();
     check('student profile survives a reload', afterReload?.trim() === '001234', afterReload ?? '');
 
-    const deviceIdAfter = await page.locator('.aq-kv__v.aq-mono').first().textContent();
-    check('Device ID is stable across a reload', deviceIdBefore === deviceIdAfter, `${deviceIdBefore} / ${deviceIdAfter}`);
+    const deviceIdAfter = await readDeviceId();
+    check(
+      'Device ID is stable across a reload',
+      deviceIdBefore !== '' && deviceIdBefore === deviceIdAfter,
+      `${deviceIdBefore} / ${deviceIdAfter}`,
+    );
 
     /* ---------------- Attendance workflow ---------------- */
     await page.getByRole('tab', { name: /Attendance/i }).click();
@@ -375,6 +439,46 @@ const page = await context.newPage();
     const totalAfterDuplicate = await page.locator('.aq-metric__v').first().textContent();
     check('a duplicate does not add a record', totalAfterDuplicate?.trim() === '1', `total=${totalAfterDuplicate}`);
 
+    /* ------------- Stage switch must not wedge the scanner ------------- */
+
+    /**
+     * Regression guard: going live → review unmounts the scanner view while
+     * the scanner hook stays mounted in AttendanceMode. The camera must be
+     * released on the way out, and coming back to live must offer a working
+     * scanner (Start button, then real frames) instead of a wedged 'running'
+     * state over a black preview with the camera light still on.
+     */
+    await page.getByRole('button', { name: /Review/i }).first().click();
+    await page.waitForSelector('.aq-card__title:has-text("Export")', { timeout: 10000 });
+    await page.getByRole('button', { name: /Live scanning/i }).click();
+    await page.waitForSelector('.aq-scanner', { timeout: 10000 });
+
+    const startAgain = page.getByRole('button', { name: /Start scanner/i });
+    check(
+      'returning to live offers Start scanner (not a wedged running state)',
+      await startAgain.isVisible().catch(() => false),
+    );
+
+    await startAgain.click();
+    await page.waitForSelector('.aq-scanner__badge', { timeout: 20000 });
+    await page.waitForTimeout(2500);
+    const resumed = await page.evaluate(() => {
+      const video = document.querySelector('video.aq-scanner__video');
+      if (!(video instanceof HTMLVideoElement)) return null;
+      const tracks = video.srcObject instanceof MediaStream ? video.srcObject.getVideoTracks() : [];
+      return {
+        width: video.videoWidth,
+        readyState: video.readyState,
+        liveTracks: tracks.filter((track) => track.readyState === 'live').length,
+      };
+    });
+    check(
+      'camera resumes cleanly after live -> review -> live',
+      (resumed?.width ?? 0) > 0 && (resumed?.readyState ?? 0) >= 2 && (resumed?.liveTracks ?? 0) >= 1,
+      JSON.stringify(resumed),
+    );
+    await shot(page, '07-back-to-live-phone');
+
     /* ---------------- Review + export ---------------- */
     await page.getByRole('button', { name: /Review/i }).first().click();
     await page.waitForSelector('.aq-card__title:has-text("Export")', { timeout: 10000 });
@@ -467,8 +571,8 @@ const page = await context.newPage();
     await context.close();
   } finally {
     if (browser !== null) await browser.close().catch(() => undefined);
-    if (server !== null) server.kill('SIGTERM');
-    preview.kill('SIGTERM');
+    killTree(server);
+    killTree(preview);
     await new Promise((r) => setTimeout(r, 500));
   }
 
@@ -484,9 +588,12 @@ const page = await context.newPage();
 
   console.log(summary);
   process.exitCode = failures === 0 ? 0 : 1;
+  // Safety net: if a child pipe ever keeps the loop alive, exit anyway.
+  setTimeout(() => process.exit(process.exitCode), 3000).unref();
 }
 
 main().catch((error) => {
   console.error('QA run failed:', error);
   process.exitCode = 1;
+  setTimeout(() => process.exit(1), 3000).unref();
 });

@@ -4,15 +4,25 @@ import { Dialog, Notice } from '../ui/primitives'
 import { Icon } from '../ui/Icon'
 import type { AttendanceRecord } from '../../types/attendance'
 import type { PendingConflict } from '../../state/useAttendanceSession'
+import type { Strings } from '../../i18n'
 
 export interface DeviceConflictDialogProps {
+  readonly t: Strings;
   readonly pending: PendingConflict | null;
   readonly onAccept: () => void;
   readonly onRemove: () => void;
   readonly onCancel: () => void;
 }
 
-function RecordLine({ record, tone }: { record: AttendanceRecord; tone: 'existing' | 'current' }) {
+function RecordLine({
+  record,
+  tone,
+  label,
+}: {
+  record: AttendanceRecord;
+  tone: 'existing' | 'current';
+  label: string;
+}) {
   return (
     <li className="aq-row aq-row--between aq-row--wrap aq-conflict__row">
       <span className="aq-row" style={{ gap: 'var(--s-3)' }}>
@@ -26,12 +36,13 @@ function RecordLine({ record, tone }: { record: AttendanceRecord; tone: 'existin
           <span className="aq-text-xs aq-text-muted aq-mono">{record.studentId}</span>
         </span>
       </span>
-      <span className="aq-chip aq-chip--warn">{tone === 'current' ? 'New scan' : 'Already recorded'}</span>
+      <span className="aq-chip aq-chip--warn">{label}</span>
     </li>
   )
 }
 
 export function DeviceConflictDialog({
+  t,
   pending,
   onAccept,
   onRemove,
@@ -41,21 +52,23 @@ export function DeviceConflictDialog({
     <Dialog
       open={pending !== null}
       tone="warn"
-      title="Multiple students detected from the same device"
-      description="These QR codes carry the same Device ID. Nothing has been changed yet — choose what to record."
+      title={t.conflictTitle}
+      description={t.conflictDesc}
       onClose={onCancel}
+      closeLabel={t.close}
+      warningLabel={t.warning}
       footer={
         <>
           <button type="button" className="aq-btn aq-btn--primary" onClick={onAccept}>
             <Icon name="check" size={16} />
-            Accept both
+            {t.acceptBoth}
           </button>
           <button type="button" className="aq-btn aq-btn--danger" onClick={onRemove}>
             <Icon name="x" size={16} />
-            Remove the new scan
+            {t.removeNew}
           </button>
           <button type="button" className="aq-btn aq-btn--ghost" onClick={onCancel}>
-            Cancel and keep scanning
+            {t.cancelKeep}
           </button>
         </>
       }
@@ -64,18 +77,16 @@ export function DeviceConflictDialog({
         <>
           <ul className="aq-conflict__list">
             {pending.conflicts.map((record) => (
-              <RecordLine key={record.id} record={record} tone="existing" />
+              <RecordLine key={record.id} record={record} tone="existing" label={t.conflictListOld} />
             ))}
-            <RecordLine record={pending.record} tone="current" />
+            <RecordLine record={pending.record} tone="current" label={t.conflictListNew} />
           </ul>
           <Notice
             tone="warn"
             icon="shield"
-            title="What this check means"
+            title={t.conflictWhat}
           >
-            The Device ID identifies this browser installation, not a physical handset. It is a
-            duplicate signal to review, not proof of impersonation — shared or reset browsers can
-            produce the same value.
+            {t.conflictExplain}
           </Notice>
         </>
       )}

@@ -20,10 +20,6 @@ export interface QrMatrix {
   readonly modules: readonly (readonly boolean[])[];
 }
 
-export function isDark(matrix: QrMatrix, row: number, column: number): boolean {
-  return matrix.modules[row]?.[column] ?? false;
-}
-
 interface MutableMatrix {
   size: number;
   modules: boolean[][];
@@ -196,7 +192,7 @@ const FINDER_LIKE = [true, false, true, true, true, false, true, false, false, f
  * Penalty score used to choose the mask that is easiest to decode.
  * Implements the four ISO/IEC 18004 mask evaluation rules.
  */
-export function penaltyScore(mx: MutableMatrix): number {
+function penaltyScore(mx: MutableMatrix): number {
   const size = mx.size;
   let score = 0;
 

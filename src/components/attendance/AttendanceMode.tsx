@@ -8,23 +8,28 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { AttendanceRecord } from '../../types/attendance'
+import type { AttendanceRecord, Roster } from '../../types/attendance'
 import type { AttendanceQrPayload } from '../../types/qr'
 import { useAttendanceSession } from '../../state/useAttendanceSession'
 import { useScanner } from '../../state/useScanner'
 import { ScannerView } from '../scanner/ScannerView'
 import { DeviceConflictDialog } from './DeviceConflictDialog'
 import { NoteDialog } from './NoteDialog'
+import { ManualAddDialog, type ManualAddDialogProps } from './ManualAddDialog'
+import { RosterPanel } from './RosterPanel'
 import { EditRecordDialog } from './EditRecordDialog'
 import { RecordCards, RecordLedger, RecordTable } from './RecordList'
 import { ExportPanel } from '../export/ExportPanel'
 import { Dialog, EmptyState, Field, Metric, Notice } from '../ui/primitives'
 import { Icon } from '../ui/Icon'
 import { SECTION_MAX, validateSectionName } from '../../lib/validation/student'
+import { deriveAbsent, sameStudentId } from '../../lib/attendance/engine'
+import { loadRoster } from '../../services/storage/repository'
 import { formatClock, formatDateTime } from '../../lib/util/time'
-import { pulse } from '../../services/export/deliver'
-import { useMediaQuery } from '../../state/useMediaQuery'
+import { pulse } from '../../lib/util/haptics'
+import { BREAKPOINTS, useMediaQuery } from '../../state/useMediaQuery'
 import type { AppSettings, ToastTone } from '../../types/app'
+import { getStrings, type Strings } from '../../i18n'
 
 export type AttendanceStage = 'setup' | 'live' | 'review';
 
@@ -32,6 +37,7 @@ export interface AttendanceModeProps {
   readonly settings: AppSettings;
   readonly haptics: boolean;
   readonly onNotify: (tone: ToastTone, title: string, text?: string) => void;
+  readonly onClearToasts: () => void;
   readonly initialStage: AttendanceStage;
   readonly onStageChange: (stage: AttendanceStage) => void;
 }
@@ -40,10 +46,13 @@ export function AttendanceMode({
   settings,
   haptics,
   onNotify,
+  onClearToasts,
   initialStage,
   onStageChange,
 }: AttendanceModeProps) {
-  const controller = useAttendanceSession();
+  const locale = settings.locale;
+  const t = getStrings(locale);
+  const controller = useAttendanceSession(locale);
   const { session } = controller;
   const notePromptOnScan = settings.notePromptOnScan;
 
@@ -59,8 +68,22 @@ export function AttendanceMode({
   const [discarding, setDiscarding] = useState(false);
   const [noteTarget, setNoteTarget] = useState<AttendanceRecord | null>(null);
   const [notePrompted, setNotePrompted] = useState(false);
+  const [roster, setRoster] = useState<Roster | null>(null);
+  const [manualOpen, setManualOpen] = useState(false);
 
-  const isWide = useMediaQuery('(min-width: 68rem)');
+  useEffect(() => {
+    let active = true;
+    void loadRoster()
+      .then((stored) => {
+        if (active) setRoster(stored ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const isWide = useMediaQuery(BREAKPOINTS.scannerSplit);
   const scannerActive = stage === 'live';
 
   useEffect(() => {
@@ -85,16 +108,23 @@ export function AttendanceMode({
    * `prompted` marks the post-scan entry point, which offers "Skip" rather than
    * "Cancel" because by that point the student is already recorded.
    */
-  const openNote = useCallback((record: AttendanceRecord, prompted = false) => {
-    setNoteTarget(record);
-    setNotePrompted(prompted);
-  }, []);
+  const openNote = useCallback(
+    (record: AttendanceRecord, prompted = false) => {
+      onClearToasts();
+      setNoteTarget(record);
+      setNotePrompted(prompted);
+    },
+    [onClearToasts],
+  );
 
   const handleOutcome = useCallback(
     (outcome: { kind: 'accepted'; payload: AttendanceQrPayload } | { kind: 'rejected'; message: string }) => {
+      // Scan feedback has one channel: the persistent last-scan banner under
+      // the viewfinder (plus haptics). A toast repeating the same message
+      // overlaid the header and controls, so outcomes no longer toast.
       if (outcome.kind === 'rejected') {
         setLastScan({ text: outcome.message, tone: 'warn' });
-        notify('warn', 'Not a student QR code', outcome.message);
+        if (haptics) pulse('warning');
         return;
       }
       const feedback = controller.handleScan(outcome.payload);
@@ -106,35 +136,51 @@ export function AttendanceMode({
             text: `${feedback.record.fullName} · ${feedback.record.studentId}`,
             tone: 'ok',
           });
-          notify('ok', 'Recorded', `${feedback.record.fullName} — year ${feedback.record.academicYear}`);
+          if (haptics) pulse('success');
           if (notePromptOnScan) openNote(feedback.record, true);
           break;
         case 'duplicate':
           setLastScan({
-            text: `${feedback.record.fullName} · already recorded at ${formatClock(feedback.record.scannedAt)}`,
+            text: t.duplicateAt(feedback.record.fullName, formatClock(feedback.record.scannedAt)),
             tone: 'warn',
           });
-          notify('warn', 'This student has already been recorded', `${feedback.record.fullName} · ${feedback.record.studentId}`);
+          if (haptics) pulse('warning');
           break;
         case 'device-conflict':
-          setLastScan({ text: 'Same device as an earlier student — waiting for your decision', tone: 'warn' });
+          setLastScan({ text: t.sameDeviceWait, tone: 'warn' });
           break;
         case 'invalid':
-          notify('danger', 'Scan not recorded', feedback.message);
+          setLastScan({ text: feedback.message, tone: 'warn' });
+          if (haptics) pulse('error');
           break;
       }
     },
-    [controller, notePromptOnScan, notify, openNote],
+    [controller, notePromptOnScan, openNote, t, haptics],
   );
 
-  const scanner = useScanner(scannerActive, settings.keepAwake, handleOutcome);
+  const handleManualAdd: ManualAddDialogProps['onAdd'] = (draft) => {
+    const result = controller.addManualStudent(draft);
+    if (result.kind === 'added') {
+      setHitToken((value) => value + 1);
+      setLastScan({
+        text: `${result.record.fullName} · ${result.record.studentId}`,
+        tone: 'ok',
+      });
+      if (haptics) pulse('success');
+    } else if (result.kind === 'device-conflict') {
+      setLastScan({ text: t.sameDeviceWait, tone: 'warn' });
+    }
+    return result;
+  };
+
+  const scanner = useScanner(scannerActive, settings.keepAwake, handleOutcome, locale);
 
   /**
    * Decoding is suspended whenever a dialog is on screen, so a student cannot be
    * recorded behind an open decision. The camera preview stays live, which keeps
    * the assistant's context intact.
    */
-  const blocked = noteTarget !== null || controller.pendingConflict !== null;
+  const blocked = noteTarget !== null || controller.pendingConflict !== null || manualOpen;
   useEffect(() => {
     scanner.setPaused(blocked);
   }, [blocked, scanner]);
@@ -142,27 +188,28 @@ export function AttendanceMode({
   const stats = controller.stats;
   const metrics = useMemo(
     () => [
-      { value: stats.total, label: 'Students' },
-      { value: stats.deviceAlerts, label: 'Device alerts', alert: true },
-      { value: stats.duplicateAttempts, label: 'Duplicate scans', alert: true },
+      { value: stats.total, label: t.students },
+      { value: stats.deviceAlerts, label: t.deviceAlerts, alert: true },
+      { value: stats.duplicateAttempts, label: t.duplicateScans, alert: true },
       {
         value: session === null ? 0 : session.records.filter((r) => r.academicYear !== '').length,
-        label: 'Years captured',
+        label: t.yearsCaptured,
       },
     ],
-    [session, stats],
+    [session, stats, t],
   );
 
   const begin = (): void => {
-    const error = validateSectionName(sectionName);
+    const error = validateSectionName(sectionName, locale);
     setSectionError(error);
     if (error !== null) return;
-    controller.start(sectionName);
+    controller.start(sectionName, roster?.id);
     setStage('live');
     onStageChange('live');
   };
 
   const goReview = (): void => {
+    onClearToasts();
     setStage('review');
     onStageChange('review');
   };
@@ -175,6 +222,7 @@ export function AttendanceMode({
   if (session === null || stage === 'setup') {
     return (
       <SectionSetup
+        t={t}
         sectionName={sectionName}
         error={sectionError}
         hasStoredSession={session !== null}
@@ -189,6 +237,8 @@ export function AttendanceMode({
               }
         }
         onDiscard={session === null ? undefined : () => setDiscarding(true)}
+        roster={roster}
+        onRosterChange={setRoster}
       />
     );
   }
@@ -196,6 +246,7 @@ export function AttendanceMode({
   return (
     <div className="aq-stack aq-stack--lg">
       <SessionHeader
+        t={t}
         sectionName={session.sectionName}
         createdAt={session.createdAt}
         count={stats.total}
@@ -205,7 +256,7 @@ export function AttendanceMode({
         onNewSession={() => setDiscarding(true)}
       />
 
-      <div className="aq-metrics">
+      <div className="aq-metrics aq-metrics--compact">
         {metrics.map((metric) => (
           <Metric
             key={metric.label}
@@ -217,9 +268,8 @@ export function AttendanceMode({
       </div>
 
       {stats.deviceAlerts > 0 ? (
-        <Notice tone="warn" icon="shield" title="Device alerts">
-          {stats.deviceAlerts} device{stats.deviceAlerts === 1 ? '' : 's'} appear{stats.deviceAlerts === 1 ? 's' : ''} on more than one
-          record in this session. Review the highlighted rows before exporting.
+        <Notice tone="warn" icon="shield" title={t.deviceAlertsTitle}>
+          {t.deviceAlertsBody(stats.deviceAlerts)}
         </Notice>
       ) : null}
 
@@ -228,7 +278,7 @@ export function AttendanceMode({
           <div className="aq-split__main">
             <ScannerView
               controller={scanner}
-              hint="Hold the student's phone so its QR code sits inside the frame."
+              t={t}
               hitToken={hitToken}
               tall={!isWide}
             />
@@ -245,7 +295,7 @@ export function AttendanceMode({
                 />
                 <div className="aq-lastscan__body">
                   <p className="aq-lastscan__title">
-                    {lastScan.tone === 'ok' ? 'Recorded' : 'Attention'}
+                    {lastScan.tone === 'ok' ? t.lastOk : t.lastWarn}
                   </p>
                   <p className="aq-lastscan__text">{lastScan.text}</p>
                 </div>
@@ -255,17 +305,25 @@ export function AttendanceMode({
             <div className="aq-row aq-row--wrap">
               <button
                 type="button"
+                className="aq-btn"
+                onClick={() => setManualOpen(true)}
+              >
+                <Icon name="plus" size={16} />
+                {t.addManually}
+              </button>
+              <button
+                type="button"
                 className="aq-btn aq-btn--quiet"
                 onClick={goReview}
                 style={{ flex: '1 1 auto' }}
               >
                 <Icon name="search" size={16} />
-                Review {stats.total} record{stats.total === 1 ? '' : 's'}
+                {t.reviewCount(stats.total)}
               </button>
               {scanner.status === 'running' ? (
                 <button type="button" className="aq-btn" onClick={scanner.stop}>
                   <Icon name="stop" size={16} />
-                  Stop scanner
+                  {t.stopScanner}
                 </button>
               ) : null}
             </div>
@@ -274,16 +332,17 @@ export function AttendanceMode({
           <aside className="aq-split__side">
             <div className="aq-card">
               <div className="aq-card__head">
-                <span className="aq-card__title">Recent scans</span>
+                <span className="aq-card__title">{t.recentScans}</span>
                 <span className="aq-chip aq-num">{stats.total}</span>
               </div>
               <div className="aq-card__body aq-card__body--tight">
                 {stats.total === 0 ? (
-                  <EmptyState icon="users" title="No students yet">
-                    Start the scanner and point it at a student's QR pass.
+                  <EmptyState icon="users" title={t.noStudents}>
+                    {t.noStudentsBody}
                   </EmptyState>
                 ) : (
                   <RecordLedger
+                    t={t}
                     records={stats.total > 12 ? session.records.slice(-12).reverse() : session.records}
                     sharedDevices={controller.sharedDevices}
                     onEdit={setEditing}
@@ -297,51 +356,61 @@ export function AttendanceMode({
         </div>
       ) : (
         <ReviewPanel
+          t={t}
           controller={controller}
-          onBack={backToLive}
           onEdit={setEditing}
           onRemove={setRemoving}
           onNote={(record) => openNote(record, false)}
           onNotify={notify}
           wide={isWide}
+          roster={
+            roster?.id === session.rosterId ? roster : null
+          }
         />
       )}
 
       <DeviceConflictDialog
+        t={t}
         pending={controller.pendingConflict}
         onAccept={() => {
           const pending = controller.pendingConflict;
           controller.acceptPendingConflict();
           if (pending !== null) {
-            notify(
-              'warn',
-              'Both records kept',
-              `${pending.record.fullName} shares a Device ID with an earlier record.`,
-            );
-            setLastScan({ text: `${pending.record.fullName} · recorded with a device alert`, tone: 'warn' });
+            notify('warn', t.bothKept, t.bothKeptBody(pending.record.fullName));
+            setLastScan({ text: t.withAlert(pending.record.fullName), tone: 'warn' });
           }
         }}
         onRemove={() => {
           const pending = controller.pendingConflict;
           controller.dismissPendingConflict();
           if (pending !== null) {
-            notify('warn', 'Scan discarded', `${pending.record.fullName} was not recorded.`);
-            setLastScan({ text: 'Same-device scan discarded — attendance unchanged', tone: 'warn' });
+            notify('warn', t.scanDiscarded, t.scanDiscardedBody(pending.record.fullName));
+            setLastScan({ text: t.discardedWait, tone: 'warn' });
           }
         }}
         onCancel={() => {
           controller.dismissPendingConflict();
-          notify('info', 'Nothing was changed', 'Existing attendance is untouched.');
+          notify('info', t.nothingChanged, t.nothingChangedBody);
         }}
       />
 
       <EditRecordDialog
+        t={t}
         record={editing}
         onSubmit={controller.updateRecord}
         onClose={() => setEditing(null)}
       />
 
+      <ManualAddDialog
+        t={t}
+        locale={locale}
+        open={manualOpen}
+        onClose={() => setManualOpen(false)}
+        onAdd={handleManualAdd}
+      />
+
       <NoteDialog
+        t={t}
         record={noteTarget}
         prompted={notePrompted}
         onSave={(recordId, note) => {
@@ -353,9 +422,10 @@ export function AttendanceMode({
 
       <Dialog
         open={removing !== null}
-        title="Remove this attendance record?"
+        title={t.removeTitle}
         description={removing === null ? undefined : `${removing.fullName} · ${removing.studentId}`}
         onClose={() => setRemoving(null)}
+        closeLabel={t.close}
         footer={
           <>
             <button
@@ -365,30 +435,28 @@ export function AttendanceMode({
                 if (removing !== null) {
                   controller.removeRecord(removing.id);
                   setRemoving(null);
-                  notify('warn', 'Record removed', 'The session has been updated.');
+                  notify('warn', t.recordRemoved, t.sessionUpdated);
                 }
               }}
             >
               <Icon name="trash" size={16} />
-              Remove
+              {t.removeBtn}
             </button>
             <button type="button" className="aq-btn aq-btn--ghost" onClick={() => setRemoving(null)}>
-              Keep
+              {t.keep}
             </button>
           </>
         }
       >
-        <p className="aq-text-sm aq-text-muted">
-          This only affects the current session on this device. The exported file is not affected
-          until you export again.
-        </p>
+        <p className="aq-text-sm aq-text-muted">{t.removeBody}</p>
       </Dialog>
 
       <Dialog
         open={discarding}
-        title="Finish this session and start a new one?"
+        title={t.finishTitle}
         description={session === null ? undefined : session.sectionName}
         onClose={() => setDiscarding(false)}
+        closeLabel={t.close}
         footer={
           <>
             <button
@@ -400,20 +468,19 @@ export function AttendanceMode({
                 setStage('setup');
                 onStageChange('setup');
                 setSectionName('');
-                notify('info', 'Session discarded', 'Export it first if you still need it.');
+                notify('info', t.sessionDiscarded, t.exportFirst);
               }}
             >
-              Discard session
+              {t.discardSession}
             </button>
             <button type="button" className="aq-btn aq-btn--ghost" onClick={() => setDiscarding(false)}>
-              Keep it open
+              {t.keepOpen}
             </button>
           </>
         }
       >
         <Notice tone="warn" icon="alert">
-          Discarding deletes this session from the device. Export the workbook first if you need to
-          keep the record.
+          {t.finishWarn}
         </Notice>
       </Dialog>
     </div>
@@ -425,6 +492,7 @@ export function AttendanceMode({
 /* -------------------------------------------------------------------------- */
 
 interface SectionSetupProps {
+  t: Strings;
   sectionName: string;
   error: string | null;
   hasStoredSession: boolean;
@@ -432,9 +500,12 @@ interface SectionSetupProps {
   onSubmit: () => void;
   onResume?: () => void;
   onDiscard?: () => void;
+  roster: Roster | null;
+  onRosterChange: (roster: Roster | null) => void;
 }
 
 function SectionSetup({
+  t,
   sectionName,
   error,
   hasStoredSession,
@@ -442,26 +513,25 @@ function SectionSetup({
   onSubmit,
   onResume,
   onDiscard,
+  roster,
+  onRosterChange,
 }: SectionSetupProps) {
   return (
     <div className="aq-stack aq-stack--lg aq-section-form">
       <header className="aq-pagehead">
-        <h1 className="aq-pagehead__title">Attendance session · جلسة الحضور</h1>
-        <p className="aq-pagehead__lead">
-          Name the section, then start the camera. Students are recorded one after another without
-          leaving this screen.
-        </p>
+        <h1 className="aq-pagehead__title">{t.sessionTitle}</h1>
+        <p className="aq-pagehead__lead">{t.sessionLead}</p>
       </header>
 
       {hasStoredSession && onResume !== undefined ? (
-        <Notice tone="accent" icon="refresh" title="An unfinished session was recovered">
+        <Notice tone="accent" icon="refresh" title={t.recovered}>
           <div className="aq-row aq-row--wrap" style={{ marginTop: 'var(--s-2)' }}>
             <button type="button" className="aq-btn aq-btn--sm aq-btn--primary" onClick={onResume}>
-              Resume it
+              {t.resume}
             </button>
             {onDiscard !== undefined ? (
               <button type="button" className="aq-btn aq-btn--sm" onClick={onDiscard}>
-                Discard and start over
+                {t.discardStart}
               </button>
             ) : null}
           </div>
@@ -471,9 +541,9 @@ function SectionSetup({
       <div className="aq-card">
         <div className="aq-card__body">
           <Field
-            label="Section name · اسم الفرقة"
+            label={t.sectionName}
             error={error ?? undefined}
-            hint={`Up to ${SECTION_MAX} characters, for example CS-3-A or VC-2-B.`}
+            hint={t.sectionHint(SECTION_MAX)}
             required
           >
             {({ id, describedBy, invalid }) => (
@@ -501,10 +571,12 @@ function SectionSetup({
         <div className="aq-card__foot">
           <button type="button" className="aq-btn aq-btn--primary aq-btn--lg aq-btn--block" onClick={onSubmit}>
             <Icon name="scan" size={18} />
-            Start attendance
+            {t.startAttendance}
           </button>
         </div>
       </div>
+
+      <RosterPanel t={t} roster={roster} onRosterChange={onRosterChange} />
     </div>
   );
 }
@@ -514,6 +586,7 @@ function SectionSetup({
 /* -------------------------------------------------------------------------- */
 
 interface SessionHeaderProps {
+  t: Strings;
   sectionName: string;
   createdAt: string;
   count: number;
@@ -524,6 +597,7 @@ interface SessionHeaderProps {
 }
 
 function SessionHeader({
+  t,
   sectionName,
   createdAt,
   count,
@@ -542,26 +616,25 @@ function SessionHeader({
         <div className="aq-row aq-row--wrap">
           {onBack !== undefined ? (
             <button type="button" className="aq-btn aq-btn--sm" onClick={onBack}>
-              <Icon name="arrowLeft" size={15} />
-              Live scanning
+              <span className="aq-flip-rtl" style={{ display: 'inline-flex' }}>
+                <Icon name="arrowLeft" size={15} />
+              </span>
+              {t.liveScanning}
             </button>
           ) : null}
           {stage === 'live' ? (
             <button type="button" className="aq-btn aq-btn--sm" onClick={onReview}>
               <Icon name="search" size={15} />
-              Review
+              {t.review}
             </button>
           ) : null}
           <button type="button" className="aq-btn aq-btn--sm aq-btn--ghost" onClick={onNewSession}>
             <Icon name="plus" size={15} />
-            New session
+            {t.newSession}
           </button>
         </div>
       </div>
-      <p className="aq-pagehead__lead">
-        {count} student{count === 1 ? '' : 's'} recorded. The section name appears on the exported
-        worksheet.
-      </p>
+      <p className="aq-pagehead__lead">{t.recordedCount(count)}</p>
     </header>
   );
 }
@@ -571,43 +644,56 @@ function SessionHeader({
 /* -------------------------------------------------------------------------- */
 
 interface ReviewPanelProps {
+  t: Strings;
   controller: ReturnType<typeof useAttendanceSession>;
-  onBack: () => void;
   onEdit: (record: AttendanceRecord) => void;
   onRemove: (record: AttendanceRecord) => void;
   onNote: (record: AttendanceRecord) => void;
   onNotify: (tone: ToastTone, title: string, text?: string) => void;
   wide: boolean;
+  /** The roster this session was taken from, when it is the loaded roster. */
+  roster: Roster | null;
 }
 
 function ReviewPanel({
+  t,
   controller,
-  onBack,
   onEdit,
   onRemove,
   onNote,
   onNotify,
   wide,
+  roster,
 }: ReviewPanelProps) {
   const session = controller.session;
   if (session === null) return null;
   const stats = controller.stats;
+
+  const absent = roster === null ? null : deriveAbsent(roster.students, session.records);
+  const presentCount = roster === null || absent === null ? 0 : roster.students.length - absent.length;
+  const unknownCount =
+    roster === null
+      ? 0
+      : session.records.filter(
+          (record) => !roster.students.some((student) => sameStudentId(student.studentId, record.studentId)),
+        ).length;
 
   return (
     <div className="aq-stack aq-stack--lg">
       <div className="aq-grid-2">
         <section className="aq-card">
           <div className="aq-card__head">
-            <span className="aq-card__title">Attendance records</span>
+            <span className="aq-card__title">{t.attendanceRecords}</span>
             <span className="aq-chip aq-num">{stats.total}</span>
           </div>
-          <div className="aq-card__body aq-card__body--tight">
+          <div className="aq-card__body aq-card__body--tight aq-review-records">
             {stats.total === 0 ? (
-              <EmptyState icon="users" title="Nothing recorded yet">
-                Go back to live scanning and record at least one student.
+              <EmptyState icon="users" title={t.nothingRecorded}>
+                {t.nothingRecordedBody}
               </EmptyState>
             ) : wide ? (
               <RecordTable
+                t={t}
                 records={session.records}
                 sharedDevices={controller.sharedDevices}
                 onEdit={onEdit}
@@ -616,6 +702,7 @@ function ReviewPanel({
               />
             ) : (
               <RecordCards
+                t={t}
                 records={session.records}
                 sharedDevices={controller.sharedDevices}
                 onEdit={onEdit}
@@ -624,23 +711,55 @@ function ReviewPanel({
               />
             )}
           </div>
-          <div className="aq-card__foot">
-            <button type="button" className="aq-btn aq-btn--quiet" onClick={onBack}>
-              <Icon name="arrowLeft" size={16} />
-              Back to scanning
-            </button>
-          </div>
         </section>
 
         <section className="aq-card">
           <div className="aq-card__head">
-            <span className="aq-card__title">Export</span>
+            <span className="aq-card__title">{t.export}</span>
           </div>
-          <div className="aq-card__body">
-            <ExportPanel session={session} onNotify={onNotify} />
+          <div className="aq-card__body aq-card__body--tight">
+            <ExportPanel
+              t={t}
+              session={session}
+              onNotify={onNotify}
+              rosterStudents={roster === null ? undefined : roster.students}
+            />
           </div>
         </section>
       </div>
+
+      {roster !== null && absent !== null ? (
+        <section className="aq-card">
+          <div className="aq-card__head">
+            <span className="aq-card__title">{t.absentTitle}</span>
+            <span className="aq-chip aq-num">{absent.length}</span>
+          </div>
+          <div className="aq-card__body aq-stack">
+            <p className="aq-text-sm aq-text-muted">
+              {t.presentCount(presentCount)} · {t.absentCount(absent.length)}
+            </p>
+            {unknownCount > 0 ? (
+              <Notice tone="warn" icon="alert">
+                {t.unknownToRoster(unknownCount)}
+              </Notice>
+            ) : null}
+            {absent.length === 0 ? (
+              <EmptyState icon="checkCircle" title={t.rosterAllPresent} />
+            ) : (
+              <ul className="aq-roster-list">
+                {absent.map((student) => (
+                  <li key={student.studentId} className="aq-roster-list__row">
+                    <span className="aq-roster-list__name">{student.fullName}</span>
+                    <span className="aq-num" dir="ltr">
+                      {student.studentId}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </section>
+      ) : null}
     </div>
   )
 }

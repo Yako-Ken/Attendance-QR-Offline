@@ -12,8 +12,10 @@ import { formatDateTime } from '../../lib/util/time'
 import { Dialog, Field, Notice } from '../ui/primitives'
 import { Icon } from '../ui/Icon'
 import type { StudentFieldErrors } from '../../lib/validation/student'
+import type { Strings } from '../../i18n'
 
 export interface EditRecordDialogProps {
+  readonly t: Strings;
   readonly record: AttendanceRecord | null;
   readonly onSubmit: (
     recordId: string,
@@ -22,21 +24,22 @@ export interface EditRecordDialogProps {
   readonly onClose: () => void;
 }
 
-export function EditRecordDialog({ record, onSubmit, onClose }: EditRecordDialogProps) {
+export function EditRecordDialog({ t, record, onSubmit, onClose }: EditRecordDialogProps) {
   return (
     <Dialog
       open={record !== null}
-      title="Edit attendance record"
-      description="Corrections are validated the same way the student's own form is, and student IDs keep their leading zeros."
+      title={t.editTitle}
+      description={t.editDesc}
       onClose={onClose}
+      closeLabel={t.close}
       footer={
         <>
           <button type="submit" form="aq-edit-record" className="aq-btn aq-btn--primary">
             <Icon name="check" size={16} />
-            Save changes
+            {t.saveChanges}
           </button>
           <button type="button" className="aq-btn aq-btn--ghost" onClick={onClose}>
-            Cancel
+            {t.cancel}
           </button>
         </>
       }
@@ -47,6 +50,7 @@ export function EditRecordDialog({ record, onSubmit, onClose }: EditRecordDialog
       */}
       <RecordEditForm
         key={record?.id ?? 'none'}
+        t={t}
         record={record}
         onSubmit={onSubmit}
         onClose={onClose}
@@ -56,12 +60,13 @@ export function EditRecordDialog({ record, onSubmit, onClose }: EditRecordDialog
 }
 
 interface RecordEditFormProps {
+  readonly t: Strings;
   readonly record: AttendanceRecord | null;
   readonly onSubmit: EditRecordDialogProps['onSubmit'];
   readonly onClose: () => void;
 }
 
-function RecordEditForm({ record, onSubmit, onClose }: RecordEditFormProps) {
+function RecordEditForm({ t, record, onSubmit, onClose }: RecordEditFormProps) {
   const [fullName, setFullName] = useState(record?.fullName ?? '');
   const [studentId, setStudentId] = useState(record?.studentId ?? '');
   const [academicYear, setAcademicYear] = useState(record?.academicYear ?? '1');
@@ -91,7 +96,7 @@ function RecordEditForm({ record, onSubmit, onClose }: RecordEditFormProps) {
         </Notice>
       ) : null}
 
-      <Field label="Full name · الاسم بالكامل" error={fieldErrors?.fullName} required>
+      <Field label={t.fullName} error={fieldErrors?.fullName} required>
         {({ id, describedBy, invalid }) => (
           <input
             id={id}
@@ -108,9 +113,9 @@ function RecordEditForm({ record, onSubmit, onClose }: RecordEditFormProps) {
       </Field>
 
       <Field
-        label="Student ID · الرقم الجامعي"
+        label={t.studentId}
         error={fieldErrors?.studentId}
-        hint="Digits only; leading zeros are preserved."
+        hint={t.idHintEdit}
         required
       >
         {({ id, describedBy, invalid }) => (
@@ -131,9 +136,9 @@ function RecordEditForm({ record, onSubmit, onClose }: RecordEditFormProps) {
       </Field>
 
       <Field
-        label="Academic year · الفرقة"
+        label={t.year}
         error={fieldErrors?.academicYear}
-        hint="A single digit from 1 to 7."
+        hint={t.yearHint}
         required
       >
         {({ id, describedBy, invalid }) => (
@@ -157,7 +162,7 @@ function RecordEditForm({ record, onSubmit, onClose }: RecordEditFormProps) {
 
       {record !== null ? (
         <p className="aq-text-xs aq-text-muted">
-          Originally recorded at {formatDateTime(record.scannedAt)}.
+          {t.originallyAt(formatDateTime(record.scannedAt))}
         </p>
       ) : null}
     </form>

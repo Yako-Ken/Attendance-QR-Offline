@@ -4,25 +4,31 @@
  */
 
 import { beforeEach, describe, expect, it } from 'vitest'
-import type { AttendanceSession } from '../../types/attendance'
+import type { AttendanceRecord, AttendanceSession, Roster } from '../../types/attendance'
 import type { StudentProfile } from '../../types/student'
 import { DEFAULT_SETTINGS } from '../../types/app'
 import { isUuid } from '../../lib/util/uuid'
 import { getBackend, resetBackendForTests, STORE_KV, STORE_SESSIONS } from './idb'
 import {
   clearProfile,
+  clearRoster,
   deleteSession,
   loadActiveSession,
+  loadPendingConflict,
   loadProfile,
+  loadRoster,
   loadSession,
   loadSessionIndex,
   loadSettings,
   readDeviceId,
+  savePendingConflict,
   saveProfile,
+  saveRoster,
   saveSession,
   saveSettings,
   setActiveSessionId,
   loadOrCreateDeviceId,
+  type StoredPendingConflict,
 } from './repository'
 
 const DEVICE = 'aaaaaaaa-1111-4111-8111-111111111111';
@@ -68,6 +74,43 @@ function session(overrides: Partial<AttendanceSession> = {}): AttendanceSession 
         note: 'Late',
       },
     ],
+    ...overrides,
+  };
+}
+
+function roster(overrides: Partial<Roster> = {}): Roster {
+  return {
+    id: 'dddddddd-4444-4444-8444-444444444444',
+    sourceName: 'CS-3-A.csv',
+    importedAt: '2026-10-01T09:00:00.000Z',
+    students: [
+      { fullName: 'Ahmed Mohamed Ali', studentId: '001234', academicYear: '3' },
+      { fullName: 'Sara Ibrahim', studentId: '000999', academicYear: '2' },
+    ],
+    ...overrides,
+  };
+}
+
+function attendanceRecord(overrides: Partial<AttendanceRecord> = {}): AttendanceRecord {
+  return {
+    id: 'eeeeeeee-5555-4555-8555-555555555555',
+    fullName: 'Ahmed Mohamed Ali',
+    studentId: '001234',
+    academicYear: '3',
+    deviceId: DEVICE,
+    scannedAt: '2026-10-01T09:02:00.000Z',
+    duplicateDeviceFlag: false,
+    note: '',
+    source: 'scan',
+    ...overrides,
+  };
+}
+
+function pendingConflict(overrides: Partial<StoredPendingConflict> = {}): StoredPendingConflict {
+  return {
+    sessionId: session().id,
+    record: attendanceRecord({ id: 'ffffffff-6666-4666-8666-666666666666', studentId: '000999' }),
+    conflicts: [attendanceRecord()],
     ...overrides,
   };
 }
@@ -203,10 +246,17 @@ describe('settings persistence', () => {
   });
 
   it('round-trips settings', async () => {
-    await saveSettings({ theme: 'dark', haptics: false, keepAwake: true, notePromptOnScan: false });
+    await saveSettings({
+      theme: 'dark',
+      locale: 'en',
+      haptics: false,
+      keepAwake: true,
+      notePromptOnScan: false,
+    });
 
     await expect(loadSettings()).resolves.toEqual({
       theme: 'dark',
+      locale: 'en',
       haptics: false,
       keepAwake: true,
       notePromptOnScan: false,
@@ -314,6 +364,76 @@ describe('attendance session persistence', () => {
     }
 
     await expect(loadSessionIndex()).resolves.toHaveLength(30);
+  });
+});
+
+describe('roster persistence', () => {
+  it('returns undefined before anything is saved', async () => {
+    await expect(loadRoster()).resolves.toBeUndefined();
+  });
+
+  it('round-trips a roster', async () => {
+    await saveRoster(roster());
+
+    await expect(loadRoster()).resolves.toEqual(roster());
+  });
+
+  it('clears the roster on request', async () => {
+    await saveRoster(roster());
+    await clearRoster();
+
+    await expect(loadRoster()).resolves.toBeUndefined();
+  });
+
+  it('discards a stored value that no longer matches the schema', async () => {
+    const backend = await getBackend();
+    await backend.set(STORE_KV, 'roster', { id: 'not-a-uuid', sourceName: 'x.csv', importedAt: 'now', students: [] });
+
+    await expect(loadRoster()).resolves.toBeUndefined();
+  });
+
+  it('discards a roster with a malformed student', async () => {
+    const backend = await getBackend();
+    await backend.set(STORE_KV, 'roster', roster({
+      students: [{ fullName: '', studentId: '12ab', academicYear: '9' as never }],
+    }));
+
+    await expect(loadRoster()).resolves.toBeUndefined();
+  });
+});
+
+describe('pending device-conflict persistence', () => {
+  it('returns undefined before anything is saved', async () => {
+    await expect(loadPendingConflict()).resolves.toBeUndefined();
+  });
+
+  it('round-trips a pending conflict', async () => {
+    await savePendingConflict(pendingConflict());
+
+    await expect(loadPendingConflict()).resolves.toEqual(pendingConflict());
+  });
+
+  it('clears the pending conflict when saved as null', async () => {
+    await savePendingConflict(pendingConflict());
+    await savePendingConflict(null);
+
+    await expect(loadPendingConflict()).resolves.toBeUndefined();
+  });
+
+  it('discards a stored value that no longer matches the schema', async () => {
+    const backend = await getBackend();
+    await backend.set(STORE_KV, 'pendingConflict', { sessionId: 123, record: null, conflicts: [] });
+
+    await expect(loadPendingConflict()).resolves.toBeUndefined();
+  });
+
+  it('discards a pending conflict whose record has an invalid source', async () => {
+    const backend = await getBackend();
+    await backend.set(STORE_KV, 'pendingConflict', pendingConflict({
+      record: attendanceRecord({ source: 'carrier-pigeon' as never }),
+    }));
+
+    await expect(loadPendingConflict()).resolves.toBeUndefined();
   });
 });
 

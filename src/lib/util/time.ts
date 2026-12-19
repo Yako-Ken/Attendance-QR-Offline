@@ -4,31 +4,46 @@ export function nowIso(): string {
   return new Date().toISOString();
 }
 
-const TIME_FMT = new Intl.DateTimeFormat(undefined, {
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-});
+/**
+ * Formatters follow the app locale (`<html lang>`) but always use Latin
+ * digits: dates/times then share one numeral system with IDs, counts, and
+ * years instead of mixing Arabic-Indic digits into the same lines. Month
+ * names stay localized (e.g. Arabic month names with Latin digits).
+ */
+function intlLocale(): string {
+  const lang = typeof document !== 'undefined' ? document.documentElement.lang : '';
+  return lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB';
+}
 
-const DATETIME_FMT = new Intl.DateTimeFormat(undefined, {
-  year: 'numeric',
-  month: 'short',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-});
+function timeFormat(): Intl.DateTimeFormat {
+  return new Intl.DateTimeFormat(intlLocale(), {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
+function dateTimeFormat(): Intl.DateTimeFormat {
+  return new Intl.DateTimeFormat(intlLocale(), {
+    year: 'numeric',
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
 
 export function formatClock(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '—';
-  return TIME_FMT.format(date);
+  return timeFormat().format(date);
 }
 
 export function formatDateTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '—';
-  return DATETIME_FMT.format(date);
+  return dateTimeFormat().format(date);
 }
 
 /** `YYYY-MM-DD` in local time — used for export filenames. */

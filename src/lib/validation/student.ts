@@ -9,6 +9,7 @@
  */
 
 import { ACADEMIC_YEARS, isAcademicYear, type AcademicYear } from '../../types/student';
+import type { Locale } from '../../i18n';
 
 export interface StudentDraft {
   fullName: string;
@@ -58,22 +59,29 @@ export function normalizeStudentId(input: string): string {
   return out;
 }
 
-export function validateFullName(input: string): string | null {
+export function validateFullName(input: string, locale: Locale = 'en'): string | null {
   const value = normalizeName(input);
-  if (value.length === 0) return 'Enter your full name.';
-  if (CONTROL.test(value)) return 'Remove any invisible or control characters.';
-  if (value.length < NAME_MIN) return `Use at least ${NAME_MIN} characters.`;
-  if (value.length > NAME_MAX) return `Keep the name under ${NAME_MAX} characters.`;
-  if (!LETTER.test(value)) return 'Enter a real name.';
+  const ar = locale === 'ar';
+  if (value.length === 0) return ar ? 'أدخل اسمك بالكامل.' : 'Enter your full name.';
+  if (CONTROL.test(value))
+    return ar ? 'احذف أي حروف خفية أو تحكم.' : 'Remove any invisible or control characters.';
+  if (value.length < NAME_MIN)
+    return ar ? `استخدم ${NAME_MIN} أحرف على الأقل.` : `Use at least ${NAME_MIN} characters.`;
+  if (value.length > NAME_MAX)
+    return ar ? `اجعل الاسم أقل من ${NAME_MAX} حرفًا.` : `Keep the name under ${NAME_MAX} characters.`;
+  if (!LETTER.test(value)) return ar ? 'أدخل اسمًا حقيقيًا.' : 'Enter a real name.';
   return null;
 }
 
-export function validateStudentId(input: string): string | null {
+export function validateStudentId(input: string, locale: Locale = 'en'): string | null {
   const value = normalizeStudentId(input);
-  if (value.length === 0) return 'Enter your student ID.';
-  if (!/^[0-9]+$/u.test(value)) return 'Use digits only.';
-  if (value.length < STUDENT_ID_MIN) return `Use at least ${STUDENT_ID_MIN} digits.`;
-  if (value.length > STUDENT_ID_MAX) return `Use at most ${STUDENT_ID_MAX} digits.`;
+  const ar = locale === 'ar';
+  if (value.length === 0) return ar ? 'أدخل رقمك الجامعي.' : 'Enter your student ID.';
+  if (!/^[0-9]+$/u.test(value)) return ar ? 'استخدم أرقامًا فقط.' : 'Use digits only.';
+  if (value.length < STUDENT_ID_MIN)
+    return ar ? `استخدم ${STUDENT_ID_MIN} أرقام على الأقل.` : `Use at least ${STUDENT_ID_MIN} digits.`;
+  if (value.length > STUDENT_ID_MAX)
+    return ar ? `استخدم ${STUDENT_ID_MAX} رقمًا على الأكثر.` : `Use at most ${STUDENT_ID_MAX} digits.`;
   return null;
 }
 
@@ -100,26 +108,27 @@ export function normalizeAcademicYear(input: string): string {
   return out;
 }
 
-export function validateAcademicYear(input: string): string | null {
+export function validateAcademicYear(input: string, locale: Locale = 'en'): string | null {
   const value = normalizeAcademicYear(input);
-  if (value.length === 0) return 'Enter your academic year.';
+  const ar = locale === 'ar';
+  if (value.length === 0) return ar ? 'أدخل فرقتك الدراسية.' : 'Enter your academic year.';
   if (!isAcademicYear(value)) {
     const allowed = ACADEMIC_YEARS.join(', ');
-    return `Use a year between ${allowed}.`;
+    return ar ? `استخدم فرقة بين ${allowed}.` : `Use a year between ${allowed}.`;
   }
   return null;
 }
 
-export function validateStudentDraft(draft: StudentDraft): StudentValidation {
+export function validateStudentDraft(draft: StudentDraft, locale: Locale = 'en'): StudentValidation {
   const errors: StudentFieldErrors = {};
 
-  const nameError = validateFullName(draft.fullName);
+  const nameError = validateFullName(draft.fullName, locale);
   if (nameError !== null) errors.fullName = nameError;
 
-  const idError = validateStudentId(draft.studentId);
+  const idError = validateStudentId(draft.studentId, locale);
   if (idError !== null) errors.studentId = idError;
 
-  const yearError = validateAcademicYear(draft.academicYear);
+  const yearError = validateAcademicYear(draft.academicYear, locale);
   if (yearError !== null) errors.academicYear = yearError;
 
   if (Object.keys(errors).length > 0) return { ok: false, errors };
@@ -140,11 +149,16 @@ export function validateStudentDraft(draft: StudentDraft): StudentValidation {
 /** Section names are free text; keep them short and printable. */
 export const SECTION_MAX = 40;
 
-export function validateSectionName(input: string): string | null {
+export function validateSectionName(input: string, locale: Locale = 'en'): string | null {
   const value = input.normalize('NFC').replace(/\s+/gu, ' ').trim();
-  if (value.length === 0) return 'Enter the section name.';
-  if (CONTROL.test(value)) return 'Remove any invisible or control characters.';
-  if (value.length > SECTION_MAX) return `Keep the section name under ${SECTION_MAX} characters.`;
+  const ar = locale === 'ar';
+  if (value.length === 0) return ar ? 'أدخل اسم الشعبة.' : 'Enter the section name.';
+  if (CONTROL.test(value))
+    return ar ? 'احذف أي حروف خفية أو تحكم.' : 'Remove any invisible or control characters.';
+  if (value.length > SECTION_MAX)
+    return ar
+      ? `اجعل اسم الشعبة أقل من ${SECTION_MAX} حرفًا.`
+      : `Keep the section name under ${SECTION_MAX} characters.`;
   return null;
 }
 

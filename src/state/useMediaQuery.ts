@@ -20,6 +20,7 @@ export function useMediaQuery(query: string): boolean {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
     const list = window.matchMedia(query);
     const onChange = (): void => setMatches(list.matches);
+    onChange(); // sync immediately: the query may have changed since mount
     list.addEventListener('change', onChange);
     return () => list.removeEventListener('change', onChange);
   }, [query]);
@@ -28,10 +29,6 @@ export function useMediaQuery(query: string): boolean {
 }
 
 export const BREAKPOINTS = {
-  dialogModal: '(min-width: 40rem)',
-  twoColumns: '(min-width: 45rem)',
-  modeCards: '(min-width: 48rem)',
-  studentSplit: '(min-width: 60rem)',
   desktopRail: '(min-width: 64rem)',
   scannerSplit: '(min-width: 68rem)',
 } as const;

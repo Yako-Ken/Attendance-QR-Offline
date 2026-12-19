@@ -33,7 +33,7 @@ const LOG = new Uint8Array(256);
   }
 })();
 
-export function gfMultiply(a: number, b: number): number {
+function gfMultiply(a: number, b: number): number {
   if (a === 0 || b === 0) return 0;
   return EXP[(LOG[a] ?? 0) + (LOG[b] ?? 0)] ?? 0;
 }
@@ -42,7 +42,7 @@ export function gfMultiply(a: number, b: number): number {
  * Product of (x - 2^i) for i in [0, degree), returned as coefficients from the
  * highest power down; `result[0]` is always 1.
  */
-export function rsGeneratorPoly(degree: number): Uint8Array {
+function rsGeneratorPoly(degree: number): Uint8Array {
   let result: number[] = [1];
   for (let i = 0; i < degree; i += 1) {
     const next = new Array<number>(result.length + 1).fill(0);

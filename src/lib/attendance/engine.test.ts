@@ -5,21 +5,25 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import type { AttendanceSession } from '../../types/attendance'
+import type { AttendanceSession, RosterStudent } from '../../types/attendance'
 import type { AttendanceQrPayload } from '../../types/qr'
 import {
   appendConflictingRecord,
   appendRecord,
   computeSessionStats,
+  createManualRecord,
   createRecord,
   createSession,
+  deriveAbsent,
   editRecord,
   editRecordInSession,
+  evaluateManualAdd,
   evaluateScan,
   findByDeviceId,
   findByStudentId,
   isRecordFlagged,
   removeRecord,
+  sameStudentId,
   sharedDeviceIds,
 } from './engine'
 
@@ -276,11 +280,24 @@ describe('record editing', () => {
     if (!result.ok) expect(result.field).toBe('record');
   });
 
-  it('returns null from editRecordInSession for an invalid patch, so nothing is written', () => {
+  it('returns the untouched session plus the real failure for an invalid patch', () => {
     const outcome = editRecordInSession(session, 'r1', { studentId: '000222' });
 
-    expect(outcome).toBeNull();
+    expect(outcome.result.ok).toBe(false);
+    if (!outcome.result.ok) {
+      expect(outcome.result.field).toBe('studentId');
+      expect(outcome.result.message).toContain('000222');
+    }
+    expect(outcome.session).toBe(session);
     expect(session.records[0]?.studentId).toBe('000111');
+  });
+
+  it('reports the failing field for an invalid name through editRecordInSession', () => {
+    const outcome = editRecordInSession(session, 'r1', { fullName: '' });
+
+    expect(outcome.result.ok).toBe(false);
+    if (!outcome.result.ok) expect(outcome.result.field).toBe('fullName');
+    expect(outcome.session).toBe(session);
   });
 
   it('bumps updatedAt on a successful edit', () => {
@@ -360,6 +377,112 @@ describe('statistics', () => {
 
     expect(isRecordFlagged(acknowledged, shared)).toBe(true);
     expect(isRecordFlagged(record({ id: 'r4', deviceId: DEVICE_B }), shared)).toBe(false);
+  });
+});
+
+describe('roster and manual records', () => {
+  const rosterStudent = (studentId: string, overrides: Partial<RosterStudent> = {}): RosterStudent => ({
+    fullName: 'Ahmed Ali',
+    studentId,
+    academicYear: '3',
+    ...overrides,
+  });
+
+  it('carries a rosterId onto the session when given', () => {
+    expect(createSession({ sectionName: 'CS-3-A', now: T0, rosterId: 'roster-1' }).rosterId).toBe('roster-1');
+    expect(createSession({ sectionName: 'CS-3-A', now: T0 }).rosterId).toBeUndefined();
+  });
+
+  it('marks scanned records with source scan', () => {
+    expect(record({ id: 'r1' }).source).toBe('scan');
+  });
+
+  it('creates a manual record with no device and no flag', () => {
+    const manual = createManualRecord(rosterStudent('000111'), { id: 'm1', scannedAt: T1 });
+
+    expect(manual).toMatchObject({
+      id: 'm1',
+      fullName: 'Ahmed Ali',
+      studentId: '000111',
+      academicYear: '3',
+      deviceId: '',
+      scannedAt: T1,
+      duplicateDeviceFlag: false,
+      note: '',
+      source: 'manual',
+    });
+  });
+
+  it('compares student IDs ignoring leading zeros, keeping a single zero', () => {
+    expect(sameStudentId('001234', '1234')).toBe(true);
+    expect(sameStudentId('1234', '001234')).toBe(true);
+    expect(sameStudentId('0000', '0')).toBe(true);
+    expect(sameStudentId('001234', '001235')).toBe(false);
+  });
+
+  it('accepts a manual add for a student not yet present', () => {
+    const session = sessionOf(record({ id: 'r1', studentId: '000111' }));
+    const result = evaluateManualAdd(session, rosterStudent('000222'), { id: 'm1', scannedAt: T1 });
+
+    expect(result.kind).toBe('accepted');
+    if (result.kind === 'accepted') {
+      expect(result.record.source).toBe('manual');
+      expect(result.record.deviceId).toBe('');
+    }
+    expect(session.records).toHaveLength(1);
+  });
+
+  it('rejects a manual add whose ID matches numerically, ignoring leading zeros', () => {
+    const existing = record({ id: 'r1', studentId: '001234' });
+    const session = sessionOf(existing);
+    const result = evaluateManualAdd(session, rosterStudent('1234'));
+
+    expect(result.kind).toBe('duplicate');
+    if (result.kind === 'duplicate') expect(result.existing.id).toBe('r1');
+  });
+
+  it('rejects a manual add for a student already added manually', () => {
+    const existing = createManualRecord(rosterStudent('000111'), { id: 'm1', scannedAt: T1 });
+    const session = sessionOf(existing);
+    const result = evaluateManualAdd(session, rosterStudent('111'));
+
+    expect(result.kind).toBe('duplicate');
+    if (result.kind === 'duplicate') expect(result.existing.id).toBe('m1');
+  });
+
+  it('never reports a device conflict for a manual add', () => {
+    const session = sessionOf(record({ id: 'r1', studentId: '000111', deviceId: DEVICE_A }));
+    const result = evaluateManualAdd(session, rosterStudent('000222'));
+
+    expect(result.kind).not.toBe('device-conflict');
+  });
+
+  it('derives absent students in roster order, matching IDs ignoring leading zeros', () => {
+    const students = [rosterStudent('000111'), rosterStudent('001234'), rosterStudent('000333')];
+    const records = [
+      record({ id: 'r1', studentId: '1234' }),
+      createManualRecord(rosterStudent('000333'), { id: 'm1', scannedAt: T1 }),
+    ];
+
+    expect(deriveAbsent(students, records).map((s) => s.studentId)).toEqual(['000111']);
+    expect(deriveAbsent(students, [])).toEqual(students);
+    expect(deriveAbsent([], records)).toEqual([]);
+  });
+
+  it('ignores manual records when computing shared devices', () => {
+    const manualA = createManualRecord(rosterStudent('000111'), { id: 'm1', scannedAt: T1 });
+    const manualB = createManualRecord(rosterStudent('000222'), { id: 'm2', scannedAt: T1 });
+    const mixed = sessionOf(record({ id: 'r1', studentId: '000111', deviceId: DEVICE_A }), manualB);
+
+    expect(sharedDeviceIds(sessionOf(manualA, manualB)).size).toBe(0);
+    expect(sharedDeviceIds(mixed).size).toBe(0);
+  });
+
+  it('finds no records by an empty device ID', () => {
+    const manual = createManualRecord(rosterStudent('000111'), { id: 'm1', scannedAt: T1 });
+    const session = sessionOf(record({ id: 'r1', studentId: '000222', deviceId: DEVICE_A }), manual);
+
+    expect(findByDeviceId(session, '')).toEqual([]);
   });
 });
 

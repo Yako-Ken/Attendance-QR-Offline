@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { AcademicYear, StudentProfile } from '../types/student'
-import { isAcademicYear } from '../types/student'
 import { nowIso } from '../lib/util/time'
 import { randomUuid } from '../lib/util/uuid'
 import {
@@ -8,12 +7,14 @@ import {
   type StudentDraft,
   type StudentFieldErrors,
 } from '../lib/validation/student'
-import { loadProfile, saveProfile } from '../services/storage/repository'
+import { clearProfile, loadProfile, saveProfile } from '../services/storage/repository'
+import type { Locale } from '../i18n'
 
 export interface ProfileController {
   readonly profile: StudentProfile | null;
   readonly status: 'loading' | 'ready';
   readonly save: (draft: StudentDraft) => StudentFieldErrors | null;
+  readonly clear: () => void;
 }
 
 /**
@@ -23,17 +24,22 @@ export interface ProfileController {
  * installation and must survive every edit the student makes to their name,
  * student ID, or year.
  */
-export function useStudentProfile(): ProfileController {
+export function useStudentProfile(locale: Locale = 'en'): ProfileController {
   const [profile, setProfile] = useState<StudentProfile | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready'>('loading');
 
   useEffect(() => {
     let active = true;
-    void loadProfile().then((stored) => {
-      if (!active) return;
-      setProfile(stored ?? null);
-      setStatus('ready');
-    });
+    void loadProfile()
+      .then((stored) => {
+        if (!active) return;
+        setProfile(stored ?? null);
+        setStatus('ready');
+      })
+      .catch(() => {
+        // A failed load must not strand the student on the loading screen.
+        if (active) setStatus('ready');
+      });
     return () => {
       active = false;
     };
@@ -41,7 +47,7 @@ export function useStudentProfile(): ProfileController {
 
   const save = useCallback<ProfileController['save']>(
     (draft) => {
-      const result = validateStudentDraft(draft);
+      const result = validateStudentDraft(draft, locale);
       if (!result.ok) return result.errors;
 
       const previous = profile;
@@ -55,13 +61,19 @@ export function useStudentProfile(): ProfileController {
       };
 
       setProfile(next);
-      void saveProfile(next);
+      void saveProfile(next).catch(() => undefined);
       return null;
     },
-    [profile],
+    [profile, locale],
   );
 
-  return { profile, status, save };
+  const clear = useCallback(() => {
+    setProfile(null);
+    setStatus('ready');
+    void clearProfile().catch(() => undefined);
+  }, []);
+
+  return { profile, status, save, clear };
 }
 
 export function draftFromProfile(profile: StudentProfile | null): StudentDraft {
@@ -71,5 +83,3 @@ export function draftFromProfile(profile: StudentProfile | null): StudentDraft {
     academicYear: profile?.academicYear ?? '',
   }
 }
-
-export { isAcademicYear };

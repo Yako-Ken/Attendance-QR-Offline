@@ -17,11 +17,6 @@ const TOTAL_CODEWORDS = [
   1085,
 ] as const;
 
-/** Unused remainder bits appended after the interleaved codewords. */
-const REMAINDER_BITS = [
-  0, 7, 7, 7, 7, 7, 0, 0, 0, 0, 0, 0, 0, 3, 3, 3, 3, 3, 3, 3,
-] as const;
-
 /** Error correction codewords per block, level M, indexed by version - 1. */
 const ECC_PER_BLOCK_M = [
   10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26,
@@ -44,12 +39,6 @@ export function sizeForVersion(version: number): number {
 
 export function totalCodewords(version: number): number {
   const value = TOTAL_CODEWORDS[version - 1];
-  if (value === undefined) throw new RangeError(`Unsupported QR version: ${version}`);
-  return value;
-}
-
-export function remainderBits(version: number): number {
-  const value = REMAINDER_BITS[version - 1];
   if (value === undefined) throw new RangeError(`Unsupported QR version: ${version}`);
   return value;
 }
@@ -102,7 +91,7 @@ export function formatInformationBits(mask: number): number {
 /** 18-bit version information, required from version 7 upwards. */
 export function versionInformationBits(version: number): number {
   if (version < 7 || version > MAX_VERSION) {
-    throw new RangeError('Version information only exists for versions 7-40.');
+    throw new RangeError(`Version information only exists for versions 7-${MAX_VERSION}.`);
   }
   let remainder = version;
   for (let i = 0; i < 12; i += 1) {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AppSettings, ThemePreference, Toast } from '../types/app'
 import { DEFAULT_SETTINGS } from '../types/app'
+import { localeDir } from '../i18n'
 import { loadSettings, saveSettings } from '../services/storage/repository'
 import { randomUuid } from '../lib/util/uuid'
 
@@ -25,6 +26,12 @@ export function useAppSettings(): [AppSettings, (patch: Partial<AppSettings>) =>
     else root.setAttribute('data-theme', settings.theme);
   }, [settings.theme]);
 
+  useEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute('lang', settings.locale);
+    root.setAttribute('dir', localeDir(settings.locale));
+  }, [settings.locale]);
+
   const update = useCallback((patch: Partial<AppSettings>) => {
     setSettings((current) => {
       const next = { ...current, ...patch };
@@ -40,6 +47,7 @@ export interface ToastController {
   readonly toasts: readonly Toast[];
   readonly push: (toast: Omit<Toast, 'id'>) => void;
   readonly dismiss: (id: string) => void;
+  readonly clearAll: () => void;
 }
 
 export function useToasts(): ToastController {
@@ -58,7 +66,25 @@ export function useToasts(): ToastController {
   const push = useCallback(
     (toast: Omit<Toast, 'id'>) => {
       const id = randomUuid();
-      setToasts((current) => [...current, { ...toast, id }].slice(-TOAST_LIMIT));
+      setToasts((current) => {
+        // Coalesce repeats: an identical warning (e.g. the same student
+        // scanned again) replaces its earlier copy instead of stacking and
+        // burying the controls underneath.
+        const kept = current.filter((entry) => {
+          const duplicate =
+            entry.tone === toast.tone && entry.title === toast.title && entry.text === toast.text;
+          if (duplicate) {
+            const timer = timers.current.get(entry.id);
+            if (timer !== undefined) {
+              window.clearTimeout(timer);
+              timers.current.delete(entry.id);
+            }
+            return false;
+          }
+          return true;
+        });
+        return [...kept, { ...toast, id }].slice(-TOAST_LIMIT);
+      });
       const timer = window.setTimeout(() => {
         timers.current.delete(id);
         setToasts((current) => current.filter((entry) => entry.id !== id));
@@ -68,6 +94,12 @@ export function useToasts(): ToastController {
     [],
   );
 
+  const clearAll = useCallback(() => {
+    for (const timer of timers.current.values()) window.clearTimeout(timer);
+    timers.current.clear();
+    setToasts([]);
+  }, []);
+
   useEffect(() => {
     const pending = timers.current;
     return () => {
@@ -76,7 +108,7 @@ export function useToasts(): ToastController {
     };
   }, []);
 
-  return useMemo(() => ({ toasts, push, dismiss }), [toasts, push, dismiss]);
+  return useMemo(() => ({ toasts, push, dismiss, clearAll }), [toasts, push, dismiss, clearAll]);
 }
 
 export function cycleTheme(current: ThemePreference): ThemePreference {

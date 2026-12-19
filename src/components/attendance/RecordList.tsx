@@ -7,8 +7,10 @@
 import type { AttendanceRecord } from '../../types/attendance'
 import { formatClock, formatDateTime } from '../../lib/util/time'
 import { Icon } from '../ui/Icon'
+import type { Strings } from '../../i18n'
 
 export interface RecordListProps {
+  readonly t: Strings;
   readonly records: readonly AttendanceRecord[];
   readonly sharedDevices: ReadonlySet<string>;
   readonly dense?: boolean;
@@ -21,11 +23,11 @@ function flagged(record: AttendanceRecord, shared: ReadonlySet<string>): boolean
   return record.duplicateDeviceFlag || shared.has(record.deviceId.toLowerCase());
 }
 
-export function DeviceWarningChip() {
+export function DeviceWarningChip({ label }: { label: string }) {
   return (
     <span className="aq-status aq-status--warn">
       <Icon name="alert" size={12} />
-      Same device
+      {label}
     </span>
   );
 }
@@ -41,40 +43,43 @@ export function NoteChip({ note }: { note: string }) {
 }
 
 interface ActionsProps {
+  readonly t: Strings;
   readonly record: AttendanceRecord;
   readonly onEdit: (record: AttendanceRecord) => void;
   readonly onRemove: (record: AttendanceRecord) => void;
   readonly onNote: (record: AttendanceRecord) => void;
 }
 
-function ActionButtons({ record, onEdit, onRemove, onNote }: ActionsProps) {
+function ActionButtons({ t, record, onEdit, onRemove, onNote }: ActionsProps) {
   return (
     <div className="aq-ledger__actions">
       <button
         type="button"
         className="aq-iconbtn"
-        style={{ width: '2.25rem', height: '2.25rem' }}
+        style={{ width: '2.75rem', height: '2.75rem' }}
         onClick={() => onNote(record)}
-        aria-label={`Add a note for ${record.fullName}`}
-        title={record.note === '' ? 'Add a note' : record.note}
+        aria-label={t.addNoteFor(record.fullName)}
+        title={record.note === '' ? t.noteAdd : record.note}
       >
         <Icon name="note" size={15} />
       </button>
       <button
         type="button"
         className="aq-iconbtn"
-        style={{ width: '2.25rem', height: '2.25rem' }}
+        style={{ width: '2.75rem', height: '2.75rem' }}
         onClick={() => onEdit(record)}
-        aria-label={`Edit ${record.fullName}`}
+        aria-label={t.editAria(record.fullName)}
+        title={t.editAria(record.fullName)}
       >
         <Icon name="edit" size={15} />
       </button>
       <button
         type="button"
         className="aq-iconbtn aq-iconbtn--danger"
-        style={{ width: '2.25rem', height: '2.25rem' }}
+        style={{ width: '2.75rem', height: '2.75rem' }}
         onClick={() => onRemove(record)}
-        aria-label={`Remove ${record.fullName} from this session`}
+        aria-label={t.removeAria(record.fullName)}
+        title={t.removeAria(record.fullName)}
       >
         <Icon name="trash" size={15} />
       </button>
@@ -87,6 +92,7 @@ function ActionButtons({ record, onEdit, onRemove, onNote }: ActionsProps) {
 /* -------------------------------------------------------------------------- */
 
 export function RecordLedger({
+  t,
   records,
   sharedDevices,
   dense = false,
@@ -103,16 +109,14 @@ export function RecordLedger({
           <div className="aq-ledger__body">
             <span className="aq-ledger__name">{record.fullName}</span>
             <span className="aq-ledger__meta">
-              <span className="aq-mono">{record.studentId}</span>
-              <span aria-hidden="true">·</span>
-              <span>Year {record.academicYear}</span>
-              <span aria-hidden="true">·</span>
-              <span className="aq-num">{formatClock(record.scannedAt)}</span>
-              {flagged(record, sharedDevices) ? <DeviceWarningChip /> : null}
+              <span className="aq-mono aq-visually-nowrap">{record.studentId}</span>
+              <span className="aq-visually-nowrap">{t.yearShort(record.academicYear)}</span>
+              <span className="aq-num aq-visually-nowrap">{formatClock(record.scannedAt)}</span>
+              {flagged(record, sharedDevices) ? <DeviceWarningChip label={t.sameDevice} /> : null}
             </span>
             <NoteChip note={record.note} />
           </div>
-          <ActionButtons record={record} onEdit={onEdit} onRemove={onRemove} onNote={onNote} />
+          <ActionButtons t={t} record={record} onEdit={onEdit} onRemove={onRemove} onNote={onNote} />
         </div>
       ))}
     </div>
@@ -124,6 +128,7 @@ export function RecordLedger({
 /* -------------------------------------------------------------------------- */
 
 export function RecordCards({
+  t,
   records,
   sharedDevices,
   onEdit,
@@ -138,16 +143,16 @@ export function RecordCards({
           <div className="aq-record__body">
             <span className="aq-record__name">{record.fullName}</span>
             <span className="aq-record__meta">
-              <span className="aq-mono">{record.studentId}</span>
-              <span aria-hidden="true">·</span>
-              <span>Year {record.academicYear}</span>
-              <span aria-hidden="true">·</span>
-              <span className="aq-num">{formatClock(record.scannedAt)}</span>
-              {flagged(record, sharedDevices) ? <DeviceWarningChip /> : null}
+              <span className="aq-mono aq-visually-nowrap">{record.studentId}</span>
+              <span className="aq-visually-nowrap">{t.yearShort(record.academicYear)}</span>
+              <span className="aq-num aq-visually-nowrap">{formatClock(record.scannedAt)}</span>
+              {flagged(record, sharedDevices) ? <DeviceWarningChip label={t.sameDevice} /> : null}
             </span>
             <NoteChip note={record.note} />
+            <div className="aq-record__actions" style={{ marginTop: 'var(--s-2)' }}>
+              <ActionButtons t={t} record={record} onEdit={onEdit} onRemove={onRemove} onNote={onNote} />
+            </div>
           </div>
-          <ActionButtons record={record} onEdit={onEdit} onRemove={onRemove} onNote={onNote} />
         </div>
       ))}
     </div>
@@ -158,26 +163,23 @@ export function RecordCards({
 /* Desktop table                                                              */
 /* -------------------------------------------------------------------------- */
 
-export function RecordTable({ records, sharedDevices, onEdit, onRemove, onNote }: RecordListProps) {
+export function RecordTable({ t, records, sharedDevices, onEdit, onRemove, onNote }: RecordListProps) {
   return (
     <div className="aq-table-wrap">
       <table className="aq-table">
-        <caption className="aq-sr">
-          Attendance records for this session. Columns: number, full name, student ID, academic
-          year, the time the scan was recorded, and any note.
-        </caption>
+        <caption className="aq-sr">{t.tableCaption}</caption>
         <thead>
           <tr>
             <th scope="col" className="aq-table__index">
               #
             </th>
-            <th scope="col">Full Name</th>
-            <th scope="col">Student ID</th>
-            <th scope="col">Academic Year</th>
-            <th scope="col">Recorded At</th>
-            <th scope="col">Note</th>
+            <th scope="col">{t.thName}</th>
+            <th scope="col">{t.thId}</th>
+            <th scope="col">{t.thYear}</th>
+            <th scope="col">{t.thAt}</th>
+            <th scope="col">{t.thNote}</th>
             <th scope="col" className="aq-table__actions">
-              Actions
+              {t.thActions}
             </th>
           </tr>
         </thead>
@@ -188,7 +190,7 @@ export function RecordTable({ records, sharedDevices, onEdit, onRemove, onNote }
               <td className="aq-table__name">
                 <span className="aq-row" style={{ gap: 'var(--s-2)' }}>
                   <span>{record.fullName}</span>
-                  {flagged(record, sharedDevices) ? <DeviceWarningChip /> : null}
+                  {flagged(record, sharedDevices) ? <DeviceWarningChip label={t.sameDevice} /> : null}
                 </span>
               </td>
               <td className="aq-table__id">{record.studentId}</td>
@@ -196,7 +198,7 @@ export function RecordTable({ records, sharedDevices, onEdit, onRemove, onNote }
               <td className="aq-num">{formatDateTime(record.scannedAt)}</td>
               <td className="aq-table__note">{record.note === '' ? '—' : record.note}</td>
               <td className="aq-table__actions">
-                <ActionButtons record={record} onEdit={onEdit} onRemove={onRemove} onNote={onNote} />
+                <ActionButtons t={t} record={record} onEdit={onEdit} onRemove={onRemove} onNote={onNote} />
               </td>
             </tr>
           ))}
